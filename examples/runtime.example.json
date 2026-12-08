@@ -1,0 +1,8 @@
+{
+  "public_url": "https://mcp.example.com",
+  "port": 18865,
+  "protocol": "http2",
+  "data_dir": "C:\\Users\\<you>\\.gemini-local-mcp\\data",
+  "workspace_dir": "C:\\Users\\<you>\\.gemini-local-mcp\\workspace",
+  "cloudflared_exe": "C:\\Users\\<you>\\.gemini-local-mcp\\bin\\cloudflared.exe"
+}

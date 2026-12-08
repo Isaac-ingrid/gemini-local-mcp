@@ -1,0 +1,37 @@
+# Private runtime state, credentials, databases, and logs
+data/
+workspace/
+bin/
+runtime.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.pid
+*.log
+*credentials*
+*secret*
+*tunnel_token*
+.env
+.env.*
+
+# Local client config with machine-specific paths
+.gemini/settings.json
+
+# Python virtual environments and caches
+.venv/
+mcp_server/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.lnk
