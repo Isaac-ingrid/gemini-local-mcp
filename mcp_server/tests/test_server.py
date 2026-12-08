@@ -26,6 +26,7 @@ import git_tools
 import schedule_daemon
 import scheduler
 import skills_loader
+import spec_handoff
 import task_board
 import windows_recycle
 import workspace_fs
@@ -667,6 +668,7 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                     "git_read",
                     "skill_list",
                     "skill_load",
+                    "spec_handoff",
                     "task_create",
                     "task_list",
                     "task_get",
@@ -730,3 +732,58 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                 assert overview_data["tasks"]["tasks"][0]["status"] == "completed"
 
     asyncio.run(_run())
+
+
+def test_spec_handoff_writes_to_inbox_even_after_set_dir(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    extra_repo = tmp_path / "extra_repo"
+    _init_git_repo(extra_repo)
+    (cfg.data_dir / "allowed_roots.json").write_text(
+        json.dumps({"roots": {"extra": str(extra_repo)}}),
+        encoding="utf-8",
+    )
+
+    # Switch active_dir into extra_repo; spec_handoff must still write inside workspace/inbox/
+    workspace_fs.set_active_directory(cfg, "extra")
+    res = spec_handoff.write_spec_handoff(
+        cfg,
+        title="Fix Auth Timeout",
+        target_repo=str(extra_repo),
+        content="# Spec: Fix Auth Timeout\n\n## Goal\nKeep in-flight requests alive.",
+        notify=False,
+    )
+    spec_path = Path(res["spec_path"])
+    assert spec_path.exists()
+    assert spec_path.is_relative_to(cfg.inbox_dir.resolve())
+    assert not (extra_repo / "inbox").exists()
+    assert res["status"] == "ready"
+    assert len(res["base_commit"]) >= 7
+    assert res["base_branch"] != ""
+
+    pointer = json.loads((cfg.inbox_dir / "LATEST_SPEC.json").read_text(encoding="utf-8"))
+    assert pointer["status"] == "ready"
+    assert pointer["spec_path"] == str(spec_path)
+    assert pointer["base_commit"] == res["base_commit"]
+
+    # Non-ASCII title without explicit slug falls back to safe ASCII filename
+    zh_res = spec_handoff.write_spec_handoff(
+        cfg,
+        title="修复中文标题交接",
+        target_repo=str(extra_repo),
+        content="# 中文交接测试",
+        notify=False,
+    )
+    assert Path(zh_res["spec_path"]).name.endswith(".md")
+    assert "handoff-" in Path(zh_res["spec_path"]).name
+
+    # Outside allowlisted roots must be blocked
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    with pytest.raises(PermissionError):
+        spec_handoff.write_spec_handoff(
+            cfg,
+            title="Blocked",
+            target_repo=str(outside),
+            content="# Nope",
+            notify=False,
+        )

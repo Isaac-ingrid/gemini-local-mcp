@@ -53,6 +53,7 @@ STATIC_CLIENT_DEFAULT_REDIRECTS = [
 AUTH_CODE_TTL_SECONDS = 180
 PENDING_CONSENT_TTL_SECONDS = 300
 ACCESS_TOKEN_TTL_SECONDS = 3600
+REFRESH_ACCESS_GRACE_SECONDS = 180
 REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600
 MAX_DYNAMIC_CLIENTS = 32
 MAX_FAILED_LOGIN_ATTEMPTS = 5
@@ -652,6 +653,7 @@ class LocalOAuthProvider(
         new_refresh = secrets.token_urlsafe(42)
         new_refresh_hash = _sha256_hex(new_refresh)
         access_exp = int(now) + ACCESS_TOKEN_TTL_SECONDS
+        grace_exp = int(now) + max(0, int(REFRESH_ACCESS_GRACE_SECONDS))
         refresh_exp = int(now) + REFRESH_TOKEN_TTL_SECONDS
         effective_scopes = scopes or refresh_token.scopes or list(DEFAULT_SCOPES)
         effective_resource = refresh_token.resource or self.default_resource_url
@@ -663,7 +665,18 @@ class LocalOAuthProvider(
             )
             if cur.rowcount == 0:
                 raise TokenError(error="invalid_grant", error_description="Refresh token invalid or already rotated.")
-            conn.execute("DELETE FROM access_tokens WHERE refresh_token_hash = ?", (old_hash,))
+            # Purge already-expired tokens and give still-valid access tokens from this
+            # chain a short grace window so in-flight MCP tool calls don't 401 mid-turn
+            # when OpenAuth pre-refreshes before the 1-hour expiry.
+            conn.execute("DELETE FROM access_tokens WHERE expires_at <= ?", (int(now),))
+            conn.execute(
+                """
+                UPDATE access_tokens
+                SET expires_at = MIN(expires_at, ?), refresh_token_hash = ?
+                WHERE refresh_token_hash = ?
+                """,
+                (grace_exp, new_refresh_hash, old_hash),
+            )
             conn.execute(
                 """
                 INSERT INTO refresh_tokens (token_hash, client_id, scopes_json, resource, subject, expires_at, created_at)

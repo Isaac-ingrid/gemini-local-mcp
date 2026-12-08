@@ -221,7 +221,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
 
                         tools = await session.list_tools()
                         names = {t.name for t in tools.tools}
-                        assert len(tools.tools) == 27
+                        assert len(tools.tools) == 28
                         assert {
                             "workspace_roots",
                             "workspace_set_dir",
@@ -233,6 +233,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                             "git_read",
                             "skill_list",
                             "skill_load",
+                            "spec_handoff",
                             "run_command_task",
                         }.issubset(names)
                         assert "git_exec" not in names
@@ -265,7 +266,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                             if tool.name in read_only_tools:
                                 assert ann["readOnlyHint"] is True, f"{tool.name} must be readOnlyHint=True"
                                 assert ann["destructiveHint"] is False, f"{tool.name} must be destructiveHint=False"
-                            if tool.name in {"workspace_set_dir", "workspace_patch"}:
+                            if tool.name in {"workspace_set_dir", "workspace_patch", "spec_handoff"}:
                                 assert ann["destructiveHint"] is False
 
                         roots_res = await session.call_tool("workspace_roots", {})
@@ -305,7 +306,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                         assert run_data["status"] == "completed"
                         assert "remote-exec-ok" in run_data["output_tail"]
 
-            # 9. Refresh token rotation
+            # 9. Refresh token rotation with grace window for in-flight old access token
             ref_resp = await client.post(
                 "/token",
                 data={
@@ -319,15 +320,45 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
             new_access = ref_resp.json()["access_token"]
             assert new_access != access_token
 
-            # 10. Emergency revoke-all immediately invalidates new token
-            revoked = provider.revoke_all_tokens()
-            assert revoked["revoked_access_tokens"] >= 1
-            rejected = await client.post(
+            # Old non-expired access token stays valid briefly so in-flight turns don't 401
+            grace_ok = await client.post(
                 "/mcp",
-                headers={"Authorization": f"Bearer {new_access}"},
-                json={"jsonrpc": "2.0", "id": 2, "method": "initialize"},
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 90, "method": "tools/list"},
             )
-            assert rejected.status_code == 401
+            assert grace_ok.status_code == 200, grace_ok.text
+
+            new_ok = await client.post(
+                "/mcp",
+                headers={
+                    "Authorization": f"Bearer {new_access}",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 91, "method": "tools/list"},
+            )
+            assert new_ok.status_code == 200, new_ok.text
+
+            # 10. Emergency revoke-all immediately invalidates both new and grace-window tokens
+            revoked = provider.revoke_all_tokens()
+            assert revoked["revoked_access_tokens"] >= 2
+            for tok in (new_access, access_token):
+                rejected = await client.post(
+                    "/mcp",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"jsonrpc": "2.0", "id": 2, "method": "initialize"},
+                )
+                assert rejected.status_code == 401
+
+            # 11. Pure ASGI trace middleware recorded dur_ms and resp_bytes
+            trace_file = cfg.data_dir / "wire_trace.log"
+            assert trace_file.exists()
+            trace_rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            mcp_post_rows = [r for r in trace_rows if r.get("path") == "/mcp" and r.get("method") == "POST" and r.get("status") == 200]
+            assert mcp_post_rows
+            assert all("dur_ms" in r and "resp_bytes" in r and r["resp_bytes"] > 0 for r in mcp_post_rows)
 
     try:
         asyncio.run(_run())

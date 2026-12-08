@@ -28,9 +28,10 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import task_board
 from config import WorkspaceConfig, ensure_layout, load_allowed_roots, load_config
@@ -147,142 +148,220 @@ def _strip_trailing_slash_metadata(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-class OAuthCompatAndTraceMiddleware(BaseHTTPMiddleware):
-    """Normalize OAuth well-known issuer URLs and log redacted wire traces."""
+def _preview_mcp_json_response(raw_resp: bytes) -> Any:
+    try:
+        parsed_rpc = json.loads(raw_resp.decode("utf-8", errors="replace"))
+    except Exception:
+        return f"<non-json len={len(raw_resp)}>"
+    if not isinstance(parsed_rpc, dict):
+        return None
+    if "error" in parsed_rpc:
+        return {"error": parsed_rpc["error"]}
+    res_obj = parsed_rpc.get("result")
+    if not isinstance(res_obj, dict):
+        return None
+    if isinstance(res_obj.get("tools"), list):
+        return {
+            "tools_count": len(res_obj["tools"]),
+            "sample": [t.get("name") for t in res_obj["tools"][:5] if isinstance(t, dict)],
+        }
+    if "protocolVersion" in res_obj:
+        return {
+            "protocolVersion": res_obj.get("protocolVersion"),
+            "serverInfo": res_obj.get("serverInfo"),
+        }
+    if "content" in res_obj:
+        return {
+            "isError": bool(res_obj.get("isError", False)),
+            "content_items": len(res_obj.get("content", [])),
+        }
+    return {"result_keys": sorted(res_obj.keys())}
 
-    def __init__(self, app: Any, *, trace_log_path: Path) -> None:
-        super().__init__(app)
+
+def _transform_response_body(
+    path: str,
+    raw_resp: bytes,
+    req_body_preview: Any,
+) -> tuple[bytes, Any, str | None]:
+    """Normalize OAuth discovery/DCR JSON or summarize MCP JSON without changing SSE streams."""
+    if path.startswith("/.well-known/"):
+        try:
+            parsed = json.loads(raw_resp.decode("utf-8"))
+            normalized = _strip_trailing_slash_metadata(parsed)
+            new_body = json.dumps(normalized, separators=(",", ":")).encode("utf-8")
+            return new_body, normalized, "application/json"
+        except Exception:
+            return raw_resp, None, None
+
+    if path == "/register":
+        try:
+            parsed_resp = json.loads(raw_resp.decode("utf-8", errors="replace"))
+            # Do not inject OIDC `application_type: "native"` when the client omitted it.
+            if (
+                isinstance(parsed_resp, dict)
+                and isinstance(req_body_preview, dict)
+                and "application_type" not in req_body_preview
+                and "application_type" in parsed_resp
+            ):
+                parsed_resp.pop("application_type", None)
+                raw_resp = json.dumps(parsed_resp, separators=(",", ":")).encode("utf-8")
+            return raw_resp, _redact_obj(parsed_resp), None
+        except Exception:
+            return raw_resp, f"<non-json len={len(raw_resp)}>", None
+
+    return raw_resp, _preview_mcp_json_response(raw_resp), None
+
+
+class OAuthCompatAndTraceMiddleware:
+    """Pure ASGI middleware to normalize OAuth JSON and trace redacted wire metrics.
+
+    Avoids Starlette BaseHTTPMiddleware so long-lived SSE GET /mcp streams pass
+    through without extra background task wrappers.
+    """
+
+    def __init__(self, app: ASGIApp, *, trace_log_path: Path) -> None:
+        self.app = app
         self.trace_log_path = trace_log_path
 
-    async def dispatch(self, request: Request, call_next: Any) -> Response:
-        path = request.url.path
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        t0 = time.perf_counter()
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", ""))
+        query = (scope.get("query_string") or b"").decode("latin-1", errors="replace")
+        req_headers = Headers(scope=scope)
         should_trace = path.startswith(("/.well-known/", "/register", "/authorize", "/token", "/mcp"))
+
         req_body_preview: Any = None
-        if should_trace and request.method in ("POST", "PUT"):
-            raw_req = await request.body()
+        app_receive: Receive = receive
+        if should_trace and method in ("POST", "PUT"):
+            req_chunks: list[bytes] = []
+            while True:
+                msg = await receive()
+                if msg["type"] == "http.disconnect":
+                    break
+                if msg["type"] == "http.request":
+                    body_part = msg.get("body", b"")
+                    if body_part:
+                        req_chunks.append(body_part)
+                    if not msg.get("more_body", False):
+                        break
+            raw_req = b"".join(req_chunks)
             if raw_req:
                 try:
                     req_body_preview = _redact_obj(json.loads(raw_req.decode("utf-8", errors="replace")))
                 except Exception:
                     req_body_preview = f"<non-json len={len(raw_req)}>"
 
-        response = await call_next(request)
+            body_sent = False
 
-        # Normalize trailing slashes on RFC 8414 / RFC 9728 discovery JSON.
+            async def replay_receive() -> Message:
+                nonlocal body_sent
+                if not body_sent:
+                    body_sent = True
+                    return {"type": "http.request", "body": raw_req, "more_body": False}
+                return await receive()
+
+            app_receive = replay_receive
+
+        status_code = 0
+        www_auth = ""
+        resp_bytes = 0
         resp_body_preview: Any = None
-        if path.startswith("/.well-known/") and response.status_code == 200:
-            chunks = [chunk async for chunk in response.body_iterator]
-            raw_resp = b"".join(chunks)
-            try:
-                parsed = json.loads(raw_resp.decode("utf-8"))
-                normalized = _strip_trailing_slash_metadata(parsed)
-                new_body = json.dumps(normalized, separators=(",", ":")).encode("utf-8")
-                headers = dict(response.headers)
-                headers.pop("content-length", None)
-                response = Response(
-                    content=new_body,
-                    status_code=response.status_code,
-                    headers=headers,
-                    media_type="application/json",
-                )
-                resp_body_preview = normalized
-            except Exception:
-                response = Response(
-                    content=raw_resp,
-                    status_code=response.status_code,
-                    headers=dict(response.headers),
-                )
-        elif (
-            path == "/mcp"
-            and request.method == "POST"
-            and response.status_code == 200
-            and (response.headers.get("content-type", "").lower().startswith("application/json"))
-        ):
-            chunks = [chunk async for chunk in response.body_iterator]
-            raw_resp = b"".join(chunks)
-            headers = dict(response.headers)
-            headers.pop("content-length", None)
-            try:
-                parsed_rpc = json.loads(raw_resp.decode("utf-8", errors="replace"))
-                if isinstance(parsed_rpc, dict):
-                    if "error" in parsed_rpc:
-                        resp_body_preview = {"error": parsed_rpc["error"]}
-                    elif isinstance(parsed_rpc.get("result"), dict):
-                        res_obj = parsed_rpc["result"]
-                        if isinstance(res_obj.get("tools"), list):
-                            resp_body_preview = {
-                                "tools_count": len(res_obj["tools"]),
-                                "sample": [t.get("name") for t in res_obj["tools"][:5] if isinstance(t, dict)],
-                            }
-                        elif "protocolVersion" in res_obj:
-                            resp_body_preview = {
-                                "protocolVersion": res_obj.get("protocolVersion"),
-                                "serverInfo": res_obj.get("serverInfo"),
-                            }
-                        elif "content" in res_obj:
-                            resp_body_preview = {
-                                "isError": bool(res_obj.get("isError", False)),
-                                "content_items": len(res_obj.get("content", [])),
-                            }
-                        else:
-                            resp_body_preview = {"result_keys": sorted(res_obj.keys())}
-            except Exception:
-                resp_body_preview = f"<non-json len={len(raw_resp)}>"
-            response = Response(
-                content=raw_resp,
-                status_code=response.status_code,
-                headers=headers,
-                media_type=response.media_type,
-            )
-        elif path == "/register":
-            chunks = [chunk async for chunk in response.body_iterator]
-            raw_resp = b"".join(chunks)
-            headers = dict(response.headers)
-            headers.pop("content-length", None)
-            try:
-                parsed_resp = json.loads(raw_resp.decode("utf-8", errors="replace"))
-                # Do not inject OIDC `application_type: "native"` when the client omitted it.
-                if (
-                    isinstance(parsed_resp, dict)
-                    and isinstance(req_body_preview, dict)
-                    and "application_type" not in req_body_preview
-                    and "application_type" in parsed_resp
-                ):
-                    parsed_resp.pop("application_type", None)
-                    raw_resp = json.dumps(parsed_resp, separators=(",", ":")).encode("utf-8")
-                resp_body_preview = _redact_obj(parsed_resp)
-            except Exception:
-                resp_body_preview = f"<non-json len={len(raw_resp)}>"
-            response = Response(
-                content=raw_resp,
-                status_code=response.status_code,
-                headers=headers,
-                media_type=response.media_type,
-            )
+        buffer_response = False
+        pending_start: Message | None = None
+        resp_chunks: list[bytes] = []
+        canceled = False
 
-        if should_trace:
-            entry = {
-                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "method": request.method,
-                "path": path,
-                "query": str(request.url.query),
-                "ua": request.headers.get("user-agent", ""),
-                "host": request.headers.get("host", ""),
-                "accept": request.headers.get("accept", ""),
-                "content_type": request.headers.get("content-type", ""),
-                "status": response.status_code,
-                "www_auth": response.headers.get("www-authenticate", ""),
-                "req": req_body_preview,
-                "resp": resp_body_preview,
-            }
-            try:
-                self.trace_log_path.parent.mkdir(parents=True, exist_ok=True)
-                with self.trace_log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            except Exception:
-                pass
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code, www_auth, resp_bytes, resp_body_preview
+            nonlocal buffer_response, pending_start
 
-        return response
+            msg_type = message["type"]
+            if msg_type == "http.response.start":
+                status_code = int(message.get("status", 200))
+                hdrs = MutableHeaders(scope=message)
+                www_auth = hdrs.get("www-authenticate", "")
+                resp_ct = hdrs.get("content-type", "").lower()
+                buffer_response = (
+                    (path.startswith("/.well-known/") and status_code == 200)
+                    or (path == "/register")
+                    or (
+                        path == "/mcp"
+                        and method == "POST"
+                        and status_code == 200
+                        and resp_ct.startswith("application/json")
+                    )
+                )
+                if buffer_response:
+                    pending_start = message
+                    return
+                await send(message)
+                return
+
+            if msg_type == "http.response.body":
+                chunk = message.get("body", b"")
+                if not buffer_response:
+                    resp_bytes += len(chunk)
+                    await send(message)
+                    return
+
+                if chunk:
+                    resp_chunks.append(chunk)
+                if message.get("more_body", False):
+                    return
+
+                raw_resp = b"".join(resp_chunks)
+                out_bytes, resp_body_preview, media_override = _transform_response_body(
+                    path, raw_resp, req_body_preview
+                )
+                resp_bytes = len(out_bytes)
+                assert pending_start is not None
+                out_headers = MutableHeaders(scope=pending_start)
+                out_headers["content-length"] = str(len(out_bytes))
+                if media_override:
+                    out_headers["content-type"] = media_override
+                await send(pending_start)
+                await send({"type": "http.response.body", "body": out_bytes, "more_body": False})
+                return
+
+            await send(message)
+
+        try:
+            await self.app(scope, app_receive, send_wrapper)
+        except BaseException as exc:
+            if type(exc).__name__ == "CancelledError":
+                canceled = True
+            raise
+        finally:
+            if should_trace:
+                dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                entry = {
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "method": method,
+                    "path": path,
+                    "query": query,
+                    "ua": req_headers.get("user-agent", ""),
+                    "host": req_headers.get("host", ""),
+                    "accept": req_headers.get("accept", ""),
+                    "content_type": req_headers.get("content-type", ""),
+                    "status": status_code,
+                    "dur_ms": dur_ms,
+                    "resp_bytes": resp_bytes,
+                    "canceled": canceled,
+                    "www_auth": www_auth,
+                    "req": req_body_preview,
+                    "resp": resp_body_preview,
+                }
+                try:
+                    self.trace_log_path.parent.mkdir(parents=True, exist_ok=True)
+                    with self.trace_log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                except Exception:
+                    pass
 
 
 def build_remote_app(
@@ -525,6 +604,7 @@ def main() -> int:
         port=args.port,
         proxy_headers=True,
         forwarded_allow_ips="127.0.0.1",
+        timeout_keep_alive=75,
         log_level="info",
     )
     return 0

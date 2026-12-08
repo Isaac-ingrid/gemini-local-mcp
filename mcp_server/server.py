@@ -22,6 +22,7 @@ import command_runner
 import git_tools
 import scheduler
 import skills_loader
+import spec_handoff as spec_handoff_mod
 import task_board
 import workspace_fs
 from config import WorkspaceConfig, ensure_layout, load_config
@@ -39,14 +40,15 @@ SERVER_INSTRUCTIONS = (
     "Recommended workflow（推荐工作流）：\n"
     "1. Call workspace_roots to inspect allowlisted roots, active_dir, and active_context (Git branch/dirty status and top-level docs); "
     "call workspace_set_dir to switch active_dir when needed (or pass an absolute path inside an allowlisted root directly).\n"
-    "2. Use git_read (read-only) for status/diff/log/branches and workspace_read / workspace_read_batch to read files with sha256.\n"
+    "2. Use git_read (read-only) for status/diff/log/branches and workspace_read / workspace_read_batch (prefer <= 200 lines per slice to keep context light) to read files with sha256.\n"
     "3. Prefer workspace_patch (with expected_sha256 from workspace_read) for targeted edits instead of overwriting entire files; "
     "use workspace_delete in two steps (mode='preview' then mode='trash' with confirmation_token) to move a single file to the Windows Recycle Bin.\n"
     "4. Use run_command_task to run tests or build scripts; for multi-step goals, track progress with task_create / task_update_step and archive deliverables with task_archive_artifact.\n"
     "5. For specialized workflows (code review, debugging, TDD implementation, technical docs, prose humanizing, diagramming, Git workflow, README polish), "
     "call skill_list to discover local skills and skill_load(name) to load the full SKILL.md along with absolute paths to references/, assets/ templates, and scripts/; "
     "read needed templates/references via workspace_read using those absolute paths and run helper scripts via run_command_task while keeping cwd on the target project.\n"
-    "6. When mentioning local file or directory paths in replies, format full paths clearly with inline backticks (e.g. `D:\\project\\app.py`)."
+    "6. Advisory/Spec handoff mode (参谋模式): when the user says 「参谋模式」 or 「spec mode」 to plan a task for local Antigravity, stay strictly read-only (`workspace_list`, `git_read`, sliced reads <= 200 lines), ask up to 5 clarifying questions first (business logic, interface/UX details, edge cases), and once aligned call `spec_handoff` to save the 300-1000 word spec into `workspace/inbox/` + `LATEST_SPEC.json` (never write spec files into the target project repo).\n"
+    "7. When mentioning local file or directory paths in replies, format full paths clearly with inline backticks (e.g. `D:\\project\\app.py`)."
 )
 
 
@@ -357,6 +359,40 @@ def register_workspace_capabilities(
                 name=name,
                 include_file_list=include_file_list,
                 max_chars=max_chars,
+            )
+        )
+
+    @_tool(
+        name="spec_handoff",
+        title="Write Spec Handoff",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+    )
+    def spec_handoff(
+        title: str,
+        target_repo: str,
+        content: str,
+        slug: str = "",
+        base_commit: str = "",
+        base_branch: str = "",
+        notify: bool = True,
+    ) -> dict[str, Any]:
+        """Write a distilled handoff spec into workspace/inbox/spec-<date>-<slug>.md, update workspace/inbox/LATEST_SPEC.json, auto-probe Git base_commit/branch, and optionally send a Windows Toast notification."""
+        return _ok(
+            spec_handoff_mod.write_spec_handoff(
+                cfg,
+                title=title,
+                target_repo=target_repo,
+                content=content,
+                slug=slug,
+                base_commit=base_commit,
+                base_branch=base_branch,
+                notify=notify and include_scheduler_and_notify,
             )
         )
 
