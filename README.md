@@ -25,16 +25,25 @@ A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), 
 
 ## Quick Start
 
-**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, [`uv`](https://docs.astral.sh/uv/), and a Cloudflare Named Tunnel on a standard HTTPS domain (Google OAuth rejects bare IPs and non-443 ports; skip Cloudflare if you only need local Stdio for Antigravity / Gemini CLI).
+**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, and [`uv`](https://docs.astral.sh/uv/). **No custom domain or Cloudflare account is required to get started**—only Gemini App remote mode needs an HTTPS (port 443) endpoint, which can be a free temporary tunnel, Tailscale Funnel, or your own domain.
 
 ### Option A: Install with an AI Coding Agent (Prompt)
 
 Copy and paste this into **Antigravity**, **Claude Code**, **Codex**, **Gemini CLI**, or **Cursor** on Windows:
 
 ```text
-Follow the README of https://github.com/Isaac-ingrid/gemini-local-mcp to install, test, and configure it on this Windows machine (ask me first whether I want Gemini App remote access or local Stdio only, plus my install path, project folders, and domain).
+Follow the README of https://github.com/Isaac-ingrid/gemini-local-mcp to install, test, and configure it on this Windows machine (ask me first which access mode I want—zero-domain Quick Tunnel, Tailscale Funnel / custom HTTPS proxy, Cloudflare Named Tunnel, or local Stdio only—plus my install path and project folders).
 Keep all private state outside the repo and never echo raw tokens or passcodes in chat.
 ```
+
+### Choose Your Access Mode
+
+| Mode | Domain / Account Needed | How It Connects | Best For |
+| :--- | :--- | :--- | :--- |
+| **Zero-domain quick trial (Gemini App)** | None (only `cloudflared.exe`) | `scripts/run_cf_stack.py` issues a free `https://<random>.trycloudflare.com/mcp` URL | Trying Gemini App in 2 minutes (URL changes on restart) |
+| **Zero-domain fixed URL (Gemini App, no Cloudflare)** | Free **Tailscale Funnel** (`*.ts.net`), **ngrok**, or your own Nginx/Caddy/frp | Forward HTTPS 443 -> `http://127.0.0.1:18865`, then run `remote_server.py --public-url https://<your-url>` | Fixed HTTPS URL without buying a domain or using Cloudflare |
+| **Permanent custom domain (Gemini App)** | Your domain + free Cloudflare Named Tunnel | `scripts/start-gemini-remote.ps1` reading `%USERPROFILE%\.gemini-local-mcp\runtime.json` | Daily long-term use with a stable URL |
+| **Local Stdio (Antigravity / Gemini CLI / Cursor)** | None (no tunnel, no OAuth) | Point your MCP client to `mcp_server/server.py` | Local desktop agents sharing all 27 tools |
 
 ### Option B: Manual Setup
 
@@ -55,22 +64,25 @@ Keep OAuth databases, passcodes, and tunnel tokens outside your code repositorie
 ```powershell
 $state = Join-Path $env:USERPROFILE ".gemini-local-mcp"
 New-Item -ItemType Directory -Force "$state\data", "$state\workspace", "$state\bin" | Out-Null
-Copy-Item .\examples\runtime.example.json "$state\runtime.json"
 Copy-Item .\examples\allowed_roots.example.json "$state\data\allowed_roots.json"
 Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 ```
 
-1. Place the official `cloudflared.exe` binary in `%USERPROFILE%\.gemini-local-mcp\bin\cloudflared.exe`.
-2. In Cloudflare Zero Trust, create a Named Tunnel routing `https://mcp.example.com` to `http://127.0.0.1:18865`, and save its token in `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`.
-3. Edit `%USERPROFILE%\.gemini-local-mcp\runtime.json` with your `public_url` and local paths.
+Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local project folders you want to expose.
 
-#### 3. Start the local stack and pair Gemini App
+#### 3. Start the server (pick one mode) and pair Gemini App
 
-```powershell
-.\scripts\start-gemini-remote.ps1
-```
+- **Zero-domain quick trial (no Cloudflare account, no domain):** install `cloudflared` (`winget install --id Cloudflare.cloudflared -e` or drop `cloudflared.exe` into `%USERPROFILE%\.gemini-local-mcp\bin\`) and run:
+  ```powershell
+  .\mcp_server\.venv\Scripts\python.exe .\scripts\run_cf_stack.py
+  ```
+- **Permanent custom domain (Cloudflare Named Tunnel):** copy `examples\runtime.example.json` to `%USERPROFILE%\.gemini-local-mcp\runtime.json`, set `public_url`, save your Cloudflare Tunnel token in `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`, and run:
+  ```powershell
+  .\scripts\start-gemini-remote.ps1
+  ```
+- **Tailscale Funnel / ngrok / custom HTTPS reverse proxy (no Cloudflare):** forward `https://<your-url>` (port 443) to `http://127.0.0.1:18865`, initialize OAuth once (`manage_remote.py --public-url https://<your-url> init`), and run `.\mcp_server\.venv\Scripts\python.exe .\mcp_server\remote_server.py --host 127.0.0.1 --port 18865 --public-url https://<your-url>`.
 
-1. Open `https://gemini.google.com` -> **Settings** -> **Connected Apps** -> **Add a custom app** and enter `https://mcp.example.com/mcp`.
+1. Open `https://gemini.google.com` -> **Settings** -> **Connected Apps** -> **Add a custom app** and enter the printed `https://<your-url>/mcp`.
 2. On the local OAuth consent page, approve with the `owner_passcode` generated in `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json`.
 3. Switch to **Chat** mode, type `@Gemini Task Workspace`, and ask it to call `workspace_roots`.
 

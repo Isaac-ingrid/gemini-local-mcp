@@ -25,16 +25,25 @@
 
 ## 快速上手
 
-**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+、[`uv`](https://docs.astral.sh/uv/)，以及绑定到标准 443 端口 HTTPS 域名的 Cloudflare Named Tunnel（Google OAuth 不接受裸 IP 或非 443 端口；若仅本机接 Antigravity / Gemini CLI 的 Stdio 模式，可跳过 Cloudflare）。
+**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+ 与 [`uv`](https://docs.astral.sh/uv/)。**没有自己的域名或 Cloudflare 账号也能直接上手**——仅接入 Gemini App 网页/手机端需要一个 443 端口的 HTTPS 入口，可选免费免注册临时隧道、Tailscale Funnel 或自有域名。
 
 ### 方式一：直接发提示词让大模型安装（推荐）
 
 在 Windows 上打开 **Antigravity**、**Claude Code**、**Codex**、**Gemini CLI** 或 **Cursor**，直接复制发送：
 
 ```text
-请阅读 https://github.com/Isaac-ingrid/gemini-local-mcp 的 README，帮我在这台 Windows 电脑上完成安装、自检和配置（开始前先向我确认是否需要远程接入 Gemini App，以及安装目录、授权项目目录和域名）。
+请阅读 https://github.com/Isaac-ingrid/gemini-local-mcp 的 README，帮我在这台 Windows 电脑上完成安装、自检和配置（开始前先向我确认接入方式：零域名临时隧道、Tailscale Funnel / 自建反代、Cloudflare Named Tunnel，还是仅本地 Stdio，以及安装目录和需要授权的项目目录）。
 请将私密运行态配置放在仓库外，不要在对话中明文输出任何 Token 或口令。
 ```
+
+### 按条件选择接入方式
+
+| 接入方式 | 是否需要域名 / Cloudflare | 怎么连 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| **零域名免费试玩（Gemini App）** | 不需要（仅需 `cloudflared.exe`） | 运行 `scripts/run_cf_stack.py` 自动分配免费 `https://<随机>.trycloudflare.com/mcp` | 2 分钟体验 Gemini App（重启后地址会变，需重填一次） |
+| **零域名固定地址（免 Cloudflare）** | 免费 **Tailscale Funnel**（`*.ts.net`）、**ngrok** 或自建 Nginx/Caddy/frp | 把 HTTPS 443 转发到 `http://127.0.0.1:18865`，启动 `remote_server.py --public-url https://<你的地址>` | 不买域名也不用 Cloudflare，同时保留固定地址 |
+| **自有域名长期稳定（Gemini App）** | 自有域名 + 免费 Cloudflare Named Tunnel | 运行 `scripts/start-gemini-remote.ps1`（自动读 `runtime.json`） | 长期日常使用，地址永久不变 |
+| **纯本地 Stdio（Antigravity / Gemini CLI / Cursor）** | 不需要（免隧道、免 OAuth） | 客户端直接指向 `mcp_server/server.py` | 本机桌面 Agent 直接复用全部 27 个工具 |
 
 ### 方式二：手动分步安装
 
@@ -55,22 +64,25 @@ uv sync
 ```powershell
 $state = Join-Path $env:USERPROFILE ".gemini-local-mcp"
 New-Item -ItemType Directory -Force "$state\data", "$state\workspace", "$state\bin" | Out-Null
-Copy-Item .\examples\runtime.example.json "$state\runtime.json"
 Copy-Item .\examples\allowed_roots.example.json "$state\data\allowed_roots.json"
 Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 ```
 
-1. 下载官方 `cloudflared.exe` 放到 `%USERPROFILE%\.gemini-local-mcp\bin\cloudflared.exe`。
-2. 在 Cloudflare Zero Trust 创建 Named Tunnel，将 `https://mcp.example.com` 指向 `http://127.0.0.1:18865`，把 Tunnel Token 保存到 `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`。
-3. 按本机路径修改 `%USERPROFILE%\.gemini-local-mcp\runtime.json` 中的 `public_url` 等字段（支持 Windows 常见的 UTF-8 BOM 编码）。
+按需编辑 `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json`，写入你希望授权访问的本机项目目录。
 
-#### 3. 启动本地栈并在 Gemini App 完成绑定
+#### 3. 按需选择一种方式启动，并在 Gemini App 完成绑定
 
-```powershell
-.\scripts\start-gemini-remote.ps1
-```
+- **零域名快速试玩（无需注册 Cloudflare、无需域名）**：安装 `cloudflared`（`winget install --id Cloudflare.cloudflared -e` 或下载放到 `%USERPROFILE%\.gemini-local-mcp\bin\cloudflared.exe`），直接运行：
+  ```powershell
+  .\mcp_server\.venv\Scripts\python.exe .\scripts\run_cf_stack.py
+  ```
+- **自有域名长期稳定（Cloudflare Named Tunnel）**：复制 `examples\runtime.example.json` 到 `%USERPROFILE%\.gemini-local-mcp\runtime.json` 填写 `public_url`，将 Tunnel Token 存入 `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`（支持 Windows 常见的 UTF-8 BOM），然后运行：
+  ```powershell
+  .\scripts\start-gemini-remote.ps1
+  ```
+- **Tailscale Funnel / ngrok / 自建 HTTPS 反代（免 Cloudflare）**：将 `https://<你的地址>`（443 端口）反代到 `http://127.0.0.1:18865`，先执行一次 `manage_remote.py --public-url https://<你的地址> init`，再启动 `.\mcp_server\.venv\Scripts\python.exe .\mcp_server\remote_server.py --host 127.0.0.1 --port 18865 --public-url https://<你的地址>`。
 
-1. 打开 `https://gemini.google.com` → **设置 → Connected Apps（已关联的应用）→ Add a custom app**，填入 `https://mcp.example.com/mcp`。
+1. 打开 `https://gemini.google.com` → **设置 → Connected Apps（已关联的应用）→ Add a custom app**，填入终端打印出的 `https://<你的地址>/mcp`。
 2. 在弹出的本机 OAuth 授权页输入 `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json` 中自动生成的 `owner_passcode`。
 3. 切回 **`Chat` 模式**，输入 `@Gemini Task Workspace` 并让它调用 `workspace_roots`。
 
