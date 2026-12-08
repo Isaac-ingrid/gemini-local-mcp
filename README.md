@@ -23,6 +23,11 @@ A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), 
 > [!IMPORTANT]
 > **Gemini App Mode Requirement:** Custom Connected Apps (MCP) attach in Gemini's **Chat** mode via `@Gemini Task Workspace`. Gemini's cloud-sandbox **Task** mode does not mount personal custom MCP servers on Windows.
 
+## Everyday Workflows
+
+- **Direct execution in Gemini Web (default, no spec needed):** For reading code, Git inspection, code reviews, small multi-file edits, or running tests, just message `@Gemini Task Workspace` directly—and name any local skill you want to use (for example: `use otto-code-review to review D:\project\app`).
+- **Advisory mode + local `/spec-run` (for heavy refactors):** To avoid long 50-call Web Chat turns, start with `@Gemini Task Workspace spec mode: plan <feature> in D:\project\app`. Gemini stays read-only, clarifies edge cases, and calls `spec_handoff` to write `workspace\inbox\LATEST_SPEC.json` + trigger a Windows Toast; then run `/spec-run` in local Antigravity ([full handoff guide](./docs/web-to-local-spec-handoff.md)).
+
 ## Quick Start
 
 **Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, and [`uv`](https://docs.astral.sh/uv/). **No custom domain or Cloudflare account is required to get started**—only Gemini App remote mode needs an HTTPS (port 443) endpoint, which can be a free temporary tunnel, Tailscale Funnel, or your own domain.

@@ -23,6 +23,11 @@
 > [!IMPORTANT]
 > **Gemini App 模式说明**：Windows 端接入自定义 Connected Apps（MCP）需在 Gemini 的 **`Chat` 模式**下通过 `@Gemini Task Workspace` 调用；网页版的 **`Task` 模式**运行在 Google 云端隔离沙箱中，不会挂载个人自定义 MCP。
 
+## 日常两种用法
+
+- **直接在网页端执行（默认，无需 spec）**：查代码、看 Git、做评审、改几个小文件、写文档或跑测试，直接发 `@Gemini Task Workspace` 即可；想调用本地 Skill 时顺手点出 Skill 名（例如：`用 otto-code-review 审一下 D:\project\app`），无需固定前缀词。
+- **参谋模式 + 本地 `/spec-run`（适合跨多文件大改造）**：避免单条网页对话连调几十次工具拖慢或触发云端超时，先发 `@Gemini Task Workspace 参谋模式：规划 D:\project\app 的 <需求>`，网页端只读看真代码并澄清边界后调 `spec_handoff` 自动写入 `workspace\inbox\LATEST_SPEC.json` 并弹桌面通知，切回本地 Antigravity 发 `/spec-run` 一键施工（详见 [联动指南](./docs/web-to-local-spec-handoff.md)）。
+
 ## 快速上手
 
 **前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+ 与 [`uv`](https://docs.astral.sh/uv/)。**没有自己的域名或 Cloudflare 账号也能直接上手**——仅接入 Gemini App 网页/手机端需要一个 443 端口的 HTTPS 入口，可选免费免注册临时隧道、Tailscale Funnel 或自有域名。
