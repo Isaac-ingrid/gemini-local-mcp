@@ -44,6 +44,6 @@
     <text x="648" y="294" font-size="17" fill="#8590A6">Two-step Recycle Bin · minimal-env Win32 process tree</text>
 
     <line x1="612" y1="316" x2="1128" y2="316" stroke="#242C3B" stroke-width="1"/>
-    <text x="612" y="344" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#C3CAD8">pytest: 13 passed · 0 outputSchema · 0 anyOf</text>
+    <text x="612" y="344" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#C3CAD8">pytest: 14 passed · 0 outputSchema · 0 anyOf</text>
   </g>
 </svg>

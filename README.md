@@ -55,7 +55,7 @@ uv sync
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**Done when:** all 13 tests pass (`test_server.py` and `test_remote_mcp.py`), confirming local OAuth 2.1 + PKCE + Streamable HTTP (with refresh grace window), SHA-256 patching, Windows Recycle Bin deletion, read-only Git guards, `spec_handoff`, and zero `outputSchema`/`anyOf` drift.
+**Done when:** all 14 tests pass (`test_server.py` and `test_remote_mcp.py`), confirming local OAuth 2.1 + PKCE + Streamable HTTP (with refresh grace window), SHA-256 patching, Windows Recycle Bin deletion, read-only Git guards, `spec_handoff`, and zero `outputSchema`/`anyOf` drift.
 
 #### 2. Separate private state from source code
 
@@ -86,7 +86,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 2. On the local OAuth consent page, approve with the `owner_passcode` generated in `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json`.
 3. Switch to **Chat** mode, type `@Gemini Task Workspace`, and ask it to call `workspace_roots`.
 
-**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http"}`, `https://gemini.google.com/devmode` shows `28 / 28 tools`, and `workspace_roots` returns your allowlisted roots and active Git branch.
+**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http","version":"0.2.1","tool_count":28}`, `https://gemini.google.com/devmode` shows `28 / 28 tools`, and `workspace_roots` returns your allowlisted roots and active Git branch.
 
 > [!TIP]
 > To cut down repetitive confirmation dialogs on read-only operations, open **Connected Apps -> Gemini Task Workspace Remote -> Permissions** in Gemini and mark trusted read-only tools (`workspace_roots`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `git_read`, `skill_list`, `skill_load`) as **Always allow**, while keeping `run_command_task` and `workspace_delete` on **Ask every time**.

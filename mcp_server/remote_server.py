@@ -36,7 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import task_board
 from config import WorkspaceConfig, ensure_layout, load_allowed_roots, load_config
 from remote_auth import DEFAULT_SCOPES, LocalOAuthProvider
-from server import SERVER_DESCRIPTION, SERVER_INSTRUCTIONS, register_workspace_capabilities
+from server import SERVER_DESCRIPTION, SERVER_INSTRUCTIONS, SERVER_VERSION, register_workspace_capabilities
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18865
@@ -416,7 +416,7 @@ def build_remote_app(
         title="Gemini Task Workspace (Remote)",
         description=SERVER_DESCRIPTION,
         instructions=SERVER_INSTRUCTIONS,
-        version="0.2.0",
+        version=SERVER_VERSION,
         auth_server_provider=provider,
         auth=auth_settings,
     )
@@ -435,7 +435,16 @@ def build_remote_app(
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(_request: Request) -> Response:
-        return JSONResponse({"status": "ok", "mode": "remote-streamable-http"})
+        tools = await mcp.list_tools()
+        return JSONResponse(
+            {
+                "status": "ok",
+                "mode": "remote-streamable-http",
+                "version": mcp.version,
+                "tool_count": len(tools),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     @mcp.custom_route("/.well-known/openid-configuration", methods=["GET"])
     async def openid_config_alias(_request: Request) -> Response:

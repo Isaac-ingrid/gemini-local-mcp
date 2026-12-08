@@ -26,6 +26,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 import remote_server
+import server as mcp_server_mod
 from config import WorkspaceConfig
 
 
@@ -90,6 +91,18 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
 
     async def _run() -> None:
         async with httpx2.AsyncClient(base_url=base_url, follow_redirects=False) as client:
+            # 0. /healthz returns version, dynamic tool_count, and Cache-Control: no-store
+            health = await client.get("/healthz")
+            assert health.status_code == 200
+            assert health.headers.get("cache-control") == "no-store"
+            assert health.json() == {
+                "status": "ok",
+                "mode": "remote-streamable-http",
+                "version": mcp_server_mod.SERVER_VERSION,
+                "tool_count": 28,
+            }
+            assert health.json()["version"] == "0.2.1"
+
             # 1. Unauthenticated /mcp must reject with 401 + RFC 9728 resource_metadata
             unauth = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
             assert unauth.status_code == 401
@@ -365,3 +378,30 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
+
+
+def test_healthz_tool_count_without_scheduler_and_notify(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    base_url = "http://127.0.0.1:18865"
+    app, _ = remote_server.build_remote_app(
+        cfg,
+        public_base_url=base_url,
+        bind_host="127.0.0.1",
+        bind_port=18865,
+        include_scheduler_and_notify=False,
+    )
+
+    async def _run() -> None:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url=base_url) as client:
+            resp = await client.get("/healthz")
+            assert resp.status_code == 200
+            assert resp.headers.get("cache-control") == "no-store"
+            assert resp.json() == {
+                "status": "ok",
+                "mode": "remote-streamable-http",
+                "version": mcp_server_mod.SERVER_VERSION,
+                "tool_count": 22,
+            }
+
+    asyncio.run(_run())

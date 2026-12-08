@@ -59,12 +59,14 @@ $proc = Start-Process -FilePath $PythonExe `
 Set-Content -Path $PidFile -Value "$($proc.Id)" -Encoding ASCII
 
 $healthy = $false
+$healthResp = $null
 for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Milliseconds 300
     try {
         $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/healthz" -TimeoutSec 2
         if ($resp.status -eq "ok") {
             $healthy = $true
+            $healthResp = $resp
             break
         }
     } catch {}
@@ -75,6 +77,15 @@ if (-not $healthy) {
     exit 1
 }
 
-Write-Host "[remote-mcp] Running (PID $($proc.Id)) on http://127.0.0.1:$Port"
+$summaryParts = @()
+if ($healthResp -and $healthResp.PSObject.Properties["version"] -and $healthResp.version) {
+    $summaryParts += "v$($healthResp.version)"
+}
+if ($healthResp -and $healthResp.PSObject.Properties["tool_count"] -and $null -ne $healthResp.tool_count) {
+    $summaryParts += "$($healthResp.tool_count) tools"
+}
+$healthSuffix = if ($summaryParts.Count -gt 0) { " ($($summaryParts -join ', '))" } else { "" }
+
+Write-Host "[remote-mcp] Running (PID $($proc.Id)) on http://127.0.0.1:$Port$healthSuffix"
 Write-Host "[remote-mcp] Public MCP endpoint: $($env:GEMINI_MCP_PUBLIC_BASE_URL)/mcp"
 Write-Host "[remote-mcp] Local owner credentials file: $(Join-Path $DataDir 'owner_credentials.json')"

@@ -27,6 +27,8 @@ import task_board
 import workspace_fs
 from config import WorkspaceConfig, ensure_layout, load_config
 
+SERVER_VERSION = "0.2.1"
+
 SERVER_DESCRIPTION = (
     "Windows local Task Mode MCP server with sandboxed workspace files, "
     "surgical SHA-256 patching, Recycle Bin two-step safe delete, read-only Git inspection, "
@@ -756,7 +758,7 @@ def build_stdio_server() -> MCPServer:
         title="Gemini Task Workspace",
         description=SERVER_DESCRIPTION,
         instructions=SERVER_INSTRUCTIONS,
-        version="0.2.0",
+        version=SERVER_VERSION,
     )
     return register_workspace_capabilities(server, cfg, include_scheduler_and_notify=True)
 

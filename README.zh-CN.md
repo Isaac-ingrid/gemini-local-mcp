@@ -55,7 +55,7 @@ uv sync
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**完成标志（Done when）**：全部 13 项测试通过（`test_server.py` 与 `test_remote_mcp.py`），验证 OAuth 2.1 + PKCE + Streamable HTTP（含令牌刷新宽限期）、SHA-256 补丁、真实 Windows 回收站、只读 Git 拦截、`spec_handoff` 以及全工具零 `outputSchema` / 零 `anyOf`。
+**完成标志（Done when）**：全部 14 项测试通过（`test_server.py` 与 `test_remote_mcp.py`），验证 OAuth 2.1 + PKCE + Streamable HTTP（含令牌刷新宽限期）、SHA-256 补丁、真实 Windows 回收站、只读 Git 拦截、`spec_handoff` 以及全工具零 `outputSchema` / 零 `anyOf`。
 
 #### 2. 初始化与源码分离的私密状态目录
 
@@ -86,7 +86,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 2. 在弹出的本机 OAuth 授权页输入 `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json` 中自动生成的 `owner_passcode`。
 3. 切回 **`Chat` 模式**，输入 `@Gemini Task Workspace` 并让它调用 `workspace_roots`。
 
-**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http"}`，`https://gemini.google.com/devmode` 显示 `28 / 28 tools`，且 `Chat` 中能正常返回白名单目录与当前 Git 分支摘要。
+**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.2.1","tool_count":28}`，`https://gemini.google.com/devmode` 显示 `28 / 28 tools`，且 `Chat` 中能正常返回白名单目录与当前 Git 分支摘要。
 
 > [!TIP]
 > 想减少日常只读操作的确认弹窗，可在 Gemini **Connected Apps → Gemini Task Workspace Remote → 查看权限** 中把信任的只读工具（`workspace_roots`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`git_read`、`skill_list`、`skill_load`）设为**始终允许**，高敏工具（`run_command_task`、`workspace_delete`）保留**每次询问**。
