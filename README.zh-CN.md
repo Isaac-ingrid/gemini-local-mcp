@@ -25,9 +25,20 @@
 
 ## 快速上手
 
-**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+、[`uv`](https://docs.astral.sh/uv/)，以及绑定到标准 443 端口 HTTPS 域名的 Cloudflare Named Tunnel（Google OAuth 不接受裸 IP 或非 443 端口）。
+**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+、[`uv`](https://docs.astral.sh/uv/)，以及绑定到标准 443 端口 HTTPS 域名的 Cloudflare Named Tunnel（Google OAuth 不接受裸 IP 或非 443 端口；若仅本机接 Antigravity / Gemini CLI 的 Stdio 模式，可跳过 Cloudflare）。
 
-### 1. 安装依赖并先跑本地自检
+### 方式一：直接发提示词让大模型安装（推荐）
+
+在 Windows 上打开 **Antigravity**、**Claude Code**、**Codex**、**Gemini CLI** 或 **Cursor**，直接复制发送：
+
+```text
+请阅读 https://github.com/Isaac-ingrid/gemini-local-mcp 的 README，帮我在这台 Windows 电脑上完成安装、自检和配置（开始前先向我确认是否需要远程接入 Gemini App，以及安装目录、授权项目目录和域名）。
+请将私密运行态配置放在仓库外，不要在对话中明文输出任何 Token 或口令。
+```
+
+### 方式二：手动分步安装
+
+#### 1. 安装依赖并先跑本地自检
 
 ```powershell
 cd mcp_server
@@ -37,7 +48,7 @@ uv sync
 
 **完成标志（Done when）**：全部 12 项测试通过（`test_server.py` 与 `test_remote_mcp.py`），验证 OAuth 2.1 + PKCE + Streamable HTTP、SHA-256 补丁、真实 Windows 回收站、只读 Git 拦截以及全工具零 `outputSchema` / 零 `anyOf`。
 
-### 2. 初始化与源码分离的私密状态目录
+#### 2. 初始化与源码分离的私密状态目录
 
 将 OAuth 数据库、口令与隧道令牌放在代码仓库之外，避免把 `D:\project` 加入白名单时触碰任何密钥：
 
@@ -53,7 +64,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 2. 在 Cloudflare Zero Trust 创建 Named Tunnel，将 `https://mcp.example.com` 指向 `http://127.0.0.1:18865`，把 Tunnel Token 保存到 `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`。
 3. 按本机路径修改 `%USERPROFILE%\.gemini-local-mcp\runtime.json` 中的 `public_url` 等字段（支持 Windows 常见的 UTF-8 BOM 编码）。
 
-### 3. 启动本地栈并在 Gemini App 完成绑定
+#### 3. 启动本地栈并在 Gemini App 完成绑定
 
 ```powershell
 .\scripts\start-gemini-remote.ps1

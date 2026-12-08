@@ -25,9 +25,20 @@ A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), 
 
 ## Quick Start
 
-**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, [`uv`](https://docs.astral.sh/uv/), and a Cloudflare Named Tunnel on a standard HTTPS domain (Google OAuth rejects bare IPs and non-443 ports).
+**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, [`uv`](https://docs.astral.sh/uv/), and a Cloudflare Named Tunnel on a standard HTTPS domain (Google OAuth rejects bare IPs and non-443 ports; skip Cloudflare if you only need local Stdio for Antigravity / Gemini CLI).
 
-### 1. Install and run local tests first
+### Option A: Install with an AI Coding Agent (Prompt)
+
+Copy and paste this into **Antigravity**, **Claude Code**, **Codex**, **Gemini CLI**, or **Cursor** on Windows:
+
+```text
+Follow the README of https://github.com/Isaac-ingrid/gemini-local-mcp to install, test, and configure it on this Windows machine (ask me first whether I want Gemini App remote access or local Stdio only, plus my install path, project folders, and domain).
+Keep all private state outside the repo and never echo raw tokens or passcodes in chat.
+```
+
+### Option B: Manual Setup
+
+#### 1. Install and run local tests first
 
 ```powershell
 cd mcp_server
@@ -37,7 +48,7 @@ uv sync
 
 **Done when:** all 12 tests pass (`test_server.py` and `test_remote_mcp.py`), confirming local OAuth 2.1 + PKCE + Streamable HTTP, SHA-256 patching, Windows Recycle Bin deletion, read-only Git guards, and zero `outputSchema`/`anyOf` drift.
 
-### 2. Separate private state from source code
+#### 2. Separate private state from source code
 
 Keep OAuth databases, passcodes, and tunnel tokens outside your code repositories so allowlisting `D:\project` never exposes credentials:
 
@@ -53,7 +64,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 2. In Cloudflare Zero Trust, create a Named Tunnel routing `https://mcp.example.com` to `http://127.0.0.1:18865`, and save its token in `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`.
 3. Edit `%USERPROFILE%\.gemini-local-mcp\runtime.json` with your `public_url` and local paths.
 
-### 3. Start the local stack and pair Gemini App
+#### 3. Start the local stack and pair Gemini App
 
 ```powershell
 .\scripts\start-gemini-remote.ps1
