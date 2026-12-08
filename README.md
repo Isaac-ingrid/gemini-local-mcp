@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), **Antigravity**, and **Gemini CLI** to allowlisted local project folders. Your source code, command execution, SQLite task board, and OAuth 2.1 keys stay strictly on your Windows machine behind an outbound Cloudflare Named Tunnel.
+A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), **Antigravity**, and **Gemini CLI** to allowlisted local project folders. Your source code, command execution, SQLite task board, and OAuth 2.1 keys stay on your Windows machine, exposed remotely only through an outbound tunnel or reverse proxy (such as Cloudflare Tunnel or Tailscale Funnel), or used locally over Stdio.
 
 [Quick Start](#quick-start) · [Architecture](#how-it-works) · [Security Boundaries](#security-boundaries) · [Tools (28)](#tool-reference) · [Local Skills](#local-skills-loader) · [Operations](#operations--rollback)
 
@@ -25,12 +25,12 @@ A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), 
 
 ## Everyday Workflows
 
-- **Direct execution in Gemini Web (default, no spec needed):** For reading code, Git inspection, code reviews, small multi-file edits, or running tests, just message `@Gemini Task Workspace` directly—and name any local skill you want to use (for example: `use otto-code-review to review D:\project\app`).
-- **Advisory mode + local `/spec-run` (for heavy refactors):** To avoid long 50-call Web Chat turns, start with `@Gemini Task Workspace spec mode: plan <feature> in D:\project\app`. Gemini stays read-only, clarifies edge cases, and calls `spec_handoff` to write `workspace\inbox\LATEST_SPEC.json` + trigger a Windows Toast; then run `/spec-run` in local Antigravity ([full handoff guide](./docs/web-to-local-spec-handoff.md)).
+- **Direct execution in Gemini Web (default, no spec needed):** For reading code, Git inspection, code reviews, small multi-file edits, or running tests, message `@Gemini Task Workspace` directly. To use a local skill, mention it by name (for example: `use otto-code-review to review D:\project\app`).
+- **Advisory mode + local `/spec-run` (for heavy refactors):** For larger refactors where long 50-call Web Chat turns get slow, start with `@Gemini Task Workspace spec mode: plan <feature> in D:\project\app`. Gemini stays read-only, clarifies edge cases, and calls `spec_handoff` to write `workspace\inbox\LATEST_SPEC.json` and show a Windows Toast; then run `/spec-run` in local Antigravity ([full handoff guide](./docs/web-to-local-spec-handoff.md)).
 
 ## Quick Start
 
-**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, and [`uv`](https://docs.astral.sh/uv/). **No custom domain or Cloudflare account is required to get started**—only Gemini App remote mode needs an HTTPS (port 443) endpoint, which can be a free temporary tunnel, Tailscale Funnel, or your own domain.
+**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, and [`uv`](https://docs.astral.sh/uv/). **No custom domain or Cloudflare account is required to start.** Only Gemini App remote mode needs an HTTPS (port 443) endpoint, which can be a free temporary tunnel, Tailscale Funnel, or your own domain.
 
 ### Option A: Install with an AI Coding Agent (Prompt)
 
@@ -108,7 +108,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 
 - **Zero inbound Windows ports:** `remote_server.py` binds strictly to `127.0.0.1:18865` with DNS rebinding protection (`TransportSecuritySettings`); `cloudflared` opens outbound-only HTTP/2 tunnels to Cloudflare Edge.
 - **Physical separation of code and state:** `config.py` resolves `%USERPROFILE%\.gemini-local-mcp\data` when no repo-local `data/` folder exists. All path resolvers reject any target inside `data/`, drive roots, or top-level Windows OS directories.
-- **Gemini App schema hygiene:** All 28 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null` unions in input parameters, and declare explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+- **Gemini App schema compatibility:** All 28 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null` unions in input parameters, and declare explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 
 ## Security Boundaries
 
@@ -116,14 +116,14 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 | :--- | :--- | :--- |
 | **OAuth 2.1 + PKCE** | RFC 9728 + RFC 8414 discovery, `S256` PKCE, RFC 9207 `iss`, RFC 7591 DCR restricted to Google redirect hosts | PBKDF2-HMAC-SHA256 passcode (5-attempt 60s lockout), SHA-256 hashed tokens, refresh rotation, instant `revoke-all` |
 | **Allowlisted Roots** | Local read-only `allowed_roots.json` reloaded per call; direct absolute paths or `workspace_set_dir` switching | Blocks `../` escape, symlink traversal, drive roots, Windows OS dirs, and `data/` |
-| **Surgical Patching** | `workspace_read` returns file `sha256`; `workspace_patch` enforces `expected_sha256` + unique match + atomic `os.replace` | Prevents overwriting concurrent local IDE edits or partial writes on crash |
+| **Atomic Patching** | `workspace_read` returns file `sha256`; `workspace_patch` enforces `expected_sha256` + unique match + atomic `os.replace` | Prevents overwriting concurrent local IDE edits or partial writes on crash |
 | **Two-Step Recycle Bin** | `workspace_delete` requires `mode="preview"` (180s one-time token + stat/SHA-256 bind) then `mode="trash"` | Uses Win32 `SHFileOperationW` (`FOF_ALLOWUNDO \| FOF_WANTNUKEWARNING`) with hardlink rollback; refuses dirs, symlinks, `.git` |
 | **Read-Only Git** | `git_read` runs allowlisted subcommands directly without a shell and `GIT_TERMINAL_PROMPT=0` | Blocks `-c`, `-C`, `--config`, `--git-dir`, `--upload-pack`, `file://`, and extra args on `branches`/`tags`/`remotes`/`stash_list` |
 | **Command Isolation** | Minimal allowlisted env (`SAFE_SUBPROCESS_ENV_KEYS`), PowerShell/CMD blocklist, pure-`ctypes` Win32 Job Object (`KILL_ON_JOB_CLOSE`) | Blocks `iex`, `Invoke-Expression`, `-enc`, `icacls`, `schtasks`, and credential filenames; runs under your Windows user account |
 
 ## Local Skills Loader
 
-Many agent skills are not single Markdown files—they ship `references/` guides, `assets/` HTML/SVG templates, and `scripts/` validators. Register your local skill roots once in `%USERPROFILE%\.gemini-local-mcp\data\skill_sources.json` (see [examples/skill_sources.example.json](./examples/skill_sources.example.json)):
+Agent skills often bundle `references/` guides, `assets/` HTML/SVG templates, and `scripts/` validators, not just a single Markdown file. Register your local skill roots once in `%USERPROFILE%\.gemini-local-mcp\data\skill_sources.json` (see [examples/skill_sources.example.json](./examples/skill_sources.example.json)):
 
 1. **`skill_list(query="")`** scans configured sources live (no restart needed) and returns only `name`, `description`, `skill_dir`, and `resource_dirs` to keep context compact.
 2. **`skill_load(name)`** returns the full `SKILL.md` text plus categorized absolute paths for `references`, `assets`, and `scripts`.

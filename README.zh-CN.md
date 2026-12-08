@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-面向 Windows 的本地优先 MCP 工作区服务端，让 **Gemini App（网页端 / 手机端）**、**Antigravity** 与 **Gemini CLI** 在受控边界内访问本机项目目录。代码、命令算力、SQLite 任务账本与 OAuth 2.1 凭据全部留在本地磁盘，仅通过 Cloudflare Named Tunnel 纯出站接入。
+运行在 Windows 本机的 MCP 工作区服务端，让 **Gemini App（网页端 / 手机端）**、**Antigravity** 和 **Gemini CLI** 按白名单访问本地项目目录。代码、命令执行、SQLite 任务账本和 OAuth 2.1 凭据全部留在本机磁盘；远程接入时仅通过纯出站隧道或 HTTPS 反代（如 Cloudflare Named Tunnel、Tailscale Funnel）转发，本地客户端也可直接走 Stdio。
 
 [快速上手](#快速上手) · [工作原理](#工作原理) · [安全边界](#安全边界) · [工具清单（28）](#工具清单) · [本地 Skill 加载](#本地-skill-整包加载) · [运维与回滚](#运维与回滚)
 
@@ -16,7 +16,7 @@
 
 ## 适用场景与非目标
 
-- **适用场景**：你使用 Windows，希望在 Gemini 网页端或手机端直接看本机代码、用 SHA-256 乐观锁改文件、查 Git、加载本地 `SKILL.md` 模板与脚本或跑测试，同时不想把代码搬上云端 VPS，也不想安装强耦合网页 DOM 的浏览器扩展。
+- **适用场景**：你使用 Windows，希望在 Gemini 网页端或手机端直接看本机代码、用 SHA-256 乐观锁改文件、查 Git、加载本地 `SKILL.md` 模板与脚本或跑测试，同时不想把代码搬上云端 VPS，也不想安装依赖网页 DOM 注入的浏览器扩展。
 - **三端共用**：一套本机服务与 SQLite 任务板，可同时服务 **Gemini App**（Streamable HTTP）、**Antigravity**（Stdio）与 **Gemini CLI**（Stdio）。
 - **非目标**：不面向纯 macOS / Linux 环境（回收站 `SHFileOperationW`、Win32 Job Object 与桌面 Toast 为 Windows 专属实现），也不提供往 `gemini.google.com` 注入审批浮层或跳过官方确认卡片的浏览器扩展。
 
@@ -26,11 +26,11 @@
 ## 日常两种用法
 
 - **直接在网页端执行（默认，无需 spec）**：查代码、看 Git、做评审、改几个小文件、写文档或跑测试，直接发 `@Gemini Task Workspace` 即可；想调用本地 Skill 时顺手点出 Skill 名（例如：`用 otto-code-review 审一下 D:\project\app`），无需固定前缀词。
-- **参谋模式 + 本地 `/spec-run`（适合跨多文件大改造）**：避免单条网页对话连调几十次工具拖慢或触发云端超时，先发 `@Gemini Task Workspace 参谋模式：规划 D:\project\app 的 <需求>`，网页端只读看真代码并澄清边界后调 `spec_handoff` 自动写入 `workspace\inbox\LATEST_SPEC.json` 并弹桌面通知，切回本地 Antigravity 发 `/spec-run` 一键施工（详见 [联动指南](./docs/web-to-local-spec-handoff.md)）。
+- **参谋模式 + 本地 `/spec-run`（适合跨多文件大改造）**：跨多文件重构时，单条网页对话连调几十次工具容易变慢或触发云端超时。可以先发 `@Gemini Task Workspace 参谋模式：规划 D:\project\app 的 <需求>`，让网页端只读看代码、澄清边界后调 `spec_handoff`，自动写入 `workspace\inbox\LATEST_SPEC.json` 并弹桌面通知；再切回本地 Antigravity 发 `/spec-run` 施工（详见 [联动指南](./docs/web-to-local-spec-handoff.md)）。
 
 ## 快速上手
 
-**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+ 与 [`uv`](https://docs.astral.sh/uv/)。**没有自己的域名或 Cloudflare 账号也能直接上手**——仅接入 Gemini App 网页/手机端需要一个 443 端口的 HTTPS 入口，可选免费免注册临时隧道、Tailscale Funnel 或自有域名。
+**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+ 与 [`uv`](https://docs.astral.sh/uv/)。**没有自己的域名或 Cloudflare 账号也能用。** 只有接入 Gemini App 网页/手机端才需要一个 443 端口的 HTTPS 入口，可以用免费免注册临时隧道、Tailscale Funnel 或自有域名。
 
 ### 方式一：直接发提示词让大模型安装（推荐）
 
@@ -64,7 +64,7 @@ uv sync
 
 #### 2. 初始化与源码分离的私密状态目录
 
-将 OAuth 数据库、口令与隧道令牌放在代码仓库之外，避免把 `D:\project` 加入白名单时触碰任何密钥：
+把 OAuth 数据库、口令与隧道令牌放在代码仓库之外，避免把 `D:\project` 加入白名单时暴露密钥：
 
 ```powershell
 $state = Join-Path $env:USERPROFILE ".gemini-local-mcp"
@@ -107,7 +107,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 </p>
 
 - **零开放入站端口**：`remote_server.py` 仅监听 `127.0.0.1:18865` 并开启 DNS 重绑定防护；`cloudflared` 仅发起纯出站 HTTP/2 加密连接。
-- **源码与私密状态物理隔离**：当仓库根目录下不存在 `data/` 时，`config.py` 自动读取 `%USERPROFILE%\.gemini-local-mcp\data`。所有路径解析器无条件拦截 `data/`、盘符根目录和 Windows 系统目录。
+- **源码与私密状态物理隔离**：当仓库根目录下不存在 `data/` 时，`config.py` 自动读取 `%USERPROFILE%\.gemini-local-mcp\data`。所有路径解析都会直接拦截 `data/`、盘符根目录和 Windows 系统目录。
 - **严格适配 Gemini App MCP 协议**：全部 28 个工具强制 `structured_output=False`（不生成 `outputSchema`）、参数零 `anyOf`/`null` 联合类型，并显式声明完整的 `ToolAnnotations`。
 
 ## 安全边界
@@ -123,7 +123,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 
 ## 本地 Skill 整包加载
 
-很多本地 Agent Skill 并不是单个 Markdown 文件，还配套了 `references/` 规范、`assets/`（HTML/SVG 模板）和 `scripts/` 校验脚本。在 `%USERPROFILE%\.gemini-local-mcp\data\skill_sources.json` 中登记你要启用的技能根目录（模板见 [examples/skill_sources.example.json](./examples/skill_sources.example.json)）：
+不少本地 Agent Skill 除了单个 Markdown 文件外，还自带 `references/` 规范、`assets/`（HTML/SVG 模板）和 `scripts/` 校验脚本。在 `%USERPROFILE%\.gemini-local-mcp\data\skill_sources.json` 中登记你要启用的技能根目录（模板见 [examples/skill_sources.example.json](./examples/skill_sources.example.json)）：
 
 1. **`skill_list(query="")`** 实时扫描已配置目录（无需重启），只返回 `name`、`description`、`skill_dir` 与 `resource_dirs`，节省上下文。
 2. **`skill_load(name)`** 返回完整 `SKILL.md` 正文，并分类给出同目录下 `references`、`assets`、`scripts` 的绝对路径清单。
