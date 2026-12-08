@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -59,7 +61,34 @@ def register_workspace_capabilities(
     def _ok(data: dict[str, Any]) -> dict[str, Any]:
         return data
 
-    @mcp.tool(
+    _CLIENT_ERROR_TYPES = (
+        ValueError,
+        FileNotFoundError,
+        PermissionError,
+        IsADirectoryError,
+        NotADirectoryError,
+        FileExistsError,
+        KeyError,
+    )
+
+    def _tool(*tool_args: Any, **tool_kwargs: Any):
+        outer = mcp.tool(*tool_args, **tool_kwargs)
+
+        def _decorator(fn: Any) -> Any:
+            @functools.wraps(fn)
+            def _wrapped(*fn_args: Any, **fn_kwargs: Any) -> Any:
+                try:
+                    return fn(*fn_args, **fn_kwargs)
+                except ToolError:
+                    raise
+                except _CLIENT_ERROR_TYPES as exc:
+                    raise ToolError(str(exc)) from exc
+
+            return outer(_wrapped)
+
+        return _decorator
+
+    @_tool(
         name="workspace_roots",
         title="List Allowed Directories",
         annotations=ToolAnnotations(
@@ -74,7 +103,7 @@ def register_workspace_capabilities(
         """List all owner-allowlisted root directories, current active_dir, and active_context."""
         return _ok(workspace_fs.list_allowed_roots_info(cfg))
 
-    @mcp.tool(
+    @_tool(
         name="workspace_set_dir",
         title="Switch Active Directory",
         annotations=ToolAnnotations(
@@ -89,7 +118,7 @@ def register_workspace_capabilities(
         """Switch the active working directory to an allowlisted root alias (e.g. 'project', 'agent', 'workspace') or any existing directory inside an allowlisted root (e.g. 'D:\\project')."""
         return _ok(workspace_fs.set_active_directory(cfg, path))
 
-    @mcp.tool(
+    @_tool(
         name="workspace_list",
         title="List Workspace Files",
         annotations=ToolAnnotations(
@@ -110,7 +139,7 @@ def register_workspace_capabilities(
             workspace_fs.list_entries(cfg, path, recursive=recursive, max_entries=max_entries)
         )
 
-    @mcp.tool(
+    @_tool(
         name="workspace_read",
         title="Read Workspace File",
         annotations=ToolAnnotations(
@@ -131,7 +160,7 @@ def register_workspace_capabilities(
             workspace_fs.read_text(cfg, path, start_line=start_line, max_lines=max_lines)
         )
 
-    @mcp.tool(
+    @_tool(
         name="workspace_read_batch",
         title="Read Multiple Workspace Files",
         annotations=ToolAnnotations(
@@ -155,7 +184,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="workspace_write",
         title="Write Workspace File",
         annotations=ToolAnnotations(
@@ -174,7 +203,7 @@ def register_workspace_capabilities(
         """Atomically write or append UTF-8 content to a file inside the active directory or any allowlisted root."""
         return _ok(workspace_fs.write_text(cfg, path, content, mode=mode))
 
-    @mcp.tool(
+    @_tool(
         name="workspace_patch",
         title="Patch Workspace File",
         annotations=ToolAnnotations(
@@ -204,7 +233,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="workspace_search",
         title="Search Workspace Files",
         annotations=ToolAnnotations(
@@ -234,7 +263,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="workspace_delete",
         title="Move Workspace File to Recycle Bin",
         annotations=ToolAnnotations(
@@ -260,7 +289,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="git_read",
         title="Read-Only Git Inspection",
         annotations=ToolAnnotations(
@@ -290,7 +319,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="skill_list",
         title="List Local Skills",
         annotations=ToolAnnotations(
@@ -305,7 +334,7 @@ def register_workspace_capabilities(
         """List owner-enabled local skills (name, description, skill_dir, resource_dirs) configured in data/skill_sources.json."""
         return _ok(skills_loader.list_skills(cfg, query=query))
 
-    @mcp.tool(
+    @_tool(
         name="skill_load",
         title="Load Local Skill Package",
         annotations=ToolAnnotations(
@@ -331,7 +360,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="task_create",
         title="Create Task",
         annotations=ToolAnnotations(
@@ -359,7 +388,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="task_list",
         title="List Tasks",
         annotations=ToolAnnotations(
@@ -374,7 +403,7 @@ def register_workspace_capabilities(
         """List tasks from the persistent task board, optionally filtered by status."""
         return _ok(task_board.list_tasks(cfg, status=status or None, limit=limit))
 
-    @mcp.tool(
+    @_tool(
         name="task_get",
         title="Get Task Detail",
         annotations=ToolAnnotations(
@@ -389,7 +418,7 @@ def register_workspace_capabilities(
         """Get full details for a task, including steps, command runs, and artifacts."""
         return _ok(task_board.get_task(cfg, task_id))
 
-    @mcp.tool(
+    @_tool(
         name="task_update_step",
         title="Update Task Step",
         annotations=ToolAnnotations(
@@ -417,7 +446,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="task_update_status",
         title="Update Task Status",
         annotations=ToolAnnotations(
@@ -443,7 +472,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="task_archive_artifact",
         title="Archive Task Artifact",
         annotations=ToolAnnotations(
@@ -471,7 +500,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="run_command_task",
         title="Run Workspace Command",
         annotations=ToolAnnotations(
@@ -503,7 +532,7 @@ def register_workspace_capabilities(
             )
         )
 
-    @mcp.tool(
+    @_tool(
         name="run_status",
         title="Get Run Status & Logs",
         annotations=ToolAnnotations(
@@ -518,7 +547,7 @@ def register_workspace_capabilities(
         """Check status, exit code, and trailing log output for a command run."""
         return _ok(command_runner.get_run_status(cfg, run_id, tail_lines=tail_lines))
 
-    @mcp.tool(
+    @_tool(
         name="run_cancel",
         title="Cancel Background Run",
         annotations=ToolAnnotations(
@@ -534,7 +563,7 @@ def register_workspace_capabilities(
         return _ok(command_runner.cancel_run(cfg, run_id))
 
     if include_scheduler_and_notify:
-        @mcp.tool(
+        @_tool(
             name="schedule_create",
             title="Create Scheduled Task",
             annotations=ToolAnnotations(
@@ -568,7 +597,7 @@ def register_workspace_capabilities(
                 )
             )
 
-        @mcp.tool(
+        @_tool(
             name="schedule_list",
             title="List Scheduled Tasks",
             annotations=ToolAnnotations(
@@ -583,7 +612,7 @@ def register_workspace_capabilities(
             """List scheduled workspace jobs and their live Windows Task Scheduler status."""
             return _ok(scheduler.list_scheduled_tasks(cfg))
 
-        @mcp.tool(
+        @_tool(
             name="schedule_delete",
             title="Delete Scheduled Task",
             annotations=ToolAnnotations(
@@ -598,7 +627,7 @@ def register_workspace_capabilities(
             """Delete a scheduled job by ID or name from Windows Task Scheduler and the database."""
             return _ok(scheduler.delete_scheduled_task(cfg, schedule_id))
 
-        @mcp.tool(
+        @_tool(
             name="schedule_run_now",
             title="Run Scheduled Task Now",
             annotations=ToolAnnotations(
@@ -613,7 +642,7 @@ def register_workspace_capabilities(
             """Trigger a saved scheduled task immediately and track its run log."""
             return _ok(scheduler.run_schedule_now(cfg, schedule_id, background=background))
 
-        @mcp.tool(
+        @_tool(
             name="schedule_daemon",
             title="Manage Local Scheduler Daemon",
             annotations=ToolAnnotations(
@@ -628,7 +657,7 @@ def register_workspace_capabilities(
             """Check, start, or stop the unprivileged background scheduler daemon (status/start/stop)."""
             return _ok(scheduler.control_scheduler_daemon(cfg, action))
 
-        @mcp.tool(
+        @_tool(
             name="windows_notify",
             title="Send Windows Notification",
             annotations=ToolAnnotations(

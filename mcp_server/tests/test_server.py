@@ -701,6 +701,20 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                     "workspace_write",
                     {"path": f"tasks/{task_id}/out.txt", "content": "mcp-e2e-ok"},
                 )
+                mismatch = await session.call_tool(
+                    "workspace_patch",
+                    {
+                        "path": f"tasks/{task_id}/out.txt",
+                        "expected_sha256": "0" * 64,
+                        "old_text": "mcp-e2e-ok",
+                        "new_text": "mcp-e2e-updated",
+                    },
+                )
+                assert mismatch.is_error is True
+                mismatch_text = mismatch.content[0].text
+                assert "SHA-256 mismatch" in mismatch_text
+                assert "Call workspace_read again" in mismatch_text
+
                 await session.call_tool(
                     "task_archive_artifact",
                     {"task_id": task_id, "source_path": f"tasks/{task_id}/out.txt"},
