@@ -1,0 +1,175 @@
+# gemini-local-mcp
+
+[English](./README.md) | 简体中文
+
+面向 Windows 的本地优先 MCP 工作区服务端，让 **Gemini App（网页端 / 手机端）**、**Antigravity** 与 **Gemini CLI** 在受控边界内访问本机项目目录。代码、命令算力、SQLite 任务账本与 OAuth 2.1 凭据全部留在本地磁盘，仅通过 Cloudflare Named Tunnel 纯出站接入。
+
+[快速上手](#快速上手) · [工作原理](#工作原理) · [安全边界](#安全边界) · [工具清单（27）](#工具清单) · [本地 Skill 加载](#本地-skill-整包加载) · [运维与回滚](#运维与回滚)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/zh-CN/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/zh-CN/hero-light.svg">
+    <img src="./assets/readme/zh-CN/hero-light.svg" width="100%" alt="gemini-local-mcp 概览：仅监听 127.0.0.1:18865 的本机 Windows MCP 服务端，提供 OAuth 2.1 鉴权、白名单目录、SHA-256 精准补丁、回收站两步删除、只读 Git 与本地 SKILL.md 加载">
+  </picture>
+</p>
+
+## 适用场景与非目标
+
+- **适用场景**：你使用 Windows，希望在 Gemini 网页端或手机端直接看本机代码、用 SHA-256 乐观锁改文件、查 Git、加载本地 `SKILL.md` 模板与脚本或跑测试，同时不想把代码搬上云端 VPS，也不想安装强耦合网页 DOM 的浏览器扩展。
+- **三端共用**：一套本机服务与 SQLite 任务板，可同时服务 **Gemini App**（Streamable HTTP）、**Antigravity**（Stdio）与 **Gemini CLI**（Stdio）。
+- **非目标**：不面向纯 macOS / Linux 环境（回收站 `SHFileOperationW`、Win32 Job Object 与桌面 Toast 为 Windows 专属实现），也不提供往 `gemini.google.com` 注入审批浮层或跳过官方确认卡片的浏览器扩展。
+
+> [!IMPORTANT]
+> **Gemini App 模式说明**：Windows 端接入自定义 Connected Apps（MCP）需在 Gemini 的 **`Chat` 模式**下通过 `@Gemini Task Workspace` 调用；网页版的 **`Task` 模式**运行在 Google 云端隔离沙箱中，不会挂载个人自定义 MCP。
+
+## 快速上手
+
+**前置条件**：Windows 10/11（已在 Windows 11 + Python 3.14 实机验证）、Python 3.10+、[`uv`](https://docs.astral.sh/uv/)，以及绑定到标准 443 端口 HTTPS 域名的 Cloudflare Named Tunnel（Google OAuth 不接受裸 IP 或非 443 端口）。
+
+### 1. 安装依赖并先跑本地自检
+
+```powershell
+cd mcp_server
+uv sync
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+**完成标志（Done when）**：全部 12 项测试通过（`test_server.py` 与 `test_remote_mcp.py`），验证 OAuth 2.1 + PKCE + Streamable HTTP、SHA-256 补丁、真实 Windows 回收站、只读 Git 拦截以及全工具零 `outputSchema` / 零 `anyOf`。
+
+### 2. 初始化与源码分离的私密状态目录
+
+将 OAuth 数据库、口令与隧道令牌放在代码仓库之外，避免把 `D:\project` 加入白名单时触碰任何密钥：
+
+```powershell
+$state = Join-Path $env:USERPROFILE ".gemini-local-mcp"
+New-Item -ItemType Directory -Force "$state\data", "$state\workspace", "$state\bin" | Out-Null
+Copy-Item .\examples\runtime.example.json "$state\runtime.json"
+Copy-Item .\examples\allowed_roots.example.json "$state\data\allowed_roots.json"
+Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
+```
+
+1. 下载官方 `cloudflared.exe` 放到 `%USERPROFILE%\.gemini-local-mcp\bin\cloudflared.exe`。
+2. 在 Cloudflare Zero Trust 创建 Named Tunnel，将 `https://mcp.example.com` 指向 `http://127.0.0.1:18865`，把 Tunnel Token 保存到 `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`。
+3. 按本机路径修改 `%USERPROFILE%\.gemini-local-mcp\runtime.json` 中的 `public_url` 等字段（支持 Windows 常见的 UTF-8 BOM 编码）。
+
+### 3. 启动本地栈并在 Gemini App 完成绑定
+
+```powershell
+.\scripts\start-gemini-remote.ps1
+```
+
+1. 打开 `https://gemini.google.com` → **设置 → Connected Apps（已关联的应用）→ Add a custom app**，填入 `https://mcp.example.com/mcp`。
+2. 在弹出的本机 OAuth 授权页输入 `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json` 中自动生成的 `owner_passcode`。
+3. 切回 **`Chat` 模式**，输入 `@Gemini Task Workspace` 并让它调用 `workspace_roots`。
+
+**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http"}`，`https://gemini.google.com/devmode` 显示 `27 / 27 tools`，且 `Chat` 中能正常返回白名单目录与当前 Git 分支摘要。
+
+> [!TIP]
+> 想减少日常只读操作的确认弹窗，可在 Gemini **Connected Apps → Gemini Task Workspace Remote → 查看权限** 中把信任的只读工具（`workspace_roots`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`git_read`、`skill_list`、`skill_load`）设为**始终允许**，高敏工具（`run_command_task`、`workspace_delete`）保留**每次询问**。
+
+## 工作原理
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/zh-CN/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/zh-CN/architecture-light.svg">
+    <img src="./assets/readme/zh-CN/architecture-light.svg" width="100%" alt="三层信任边界架构图：Gemini App 通过 Cloudflare Named Tunnel 纯出站连接本机 127.0.0.1:18865，将授权项目目录与私密运行状态目录物理隔离">
+  </picture>
+</p>
+
+- **零开放入站端口**：`remote_server.py` 仅监听 `127.0.0.1:18865` 并开启 DNS 重绑定防护；`cloudflared` 仅发起纯出站 HTTP/2 加密连接。
+- **源码与私密状态物理隔离**：当仓库根目录下不存在 `data/` 时，`config.py` 自动读取 `%USERPROFILE%\.gemini-local-mcp\data`。所有路径解析器无条件拦截 `data/`、盘符根目录和 Windows 系统目录。
+- **严格适配 Gemini App MCP 协议**：全部 27 个工具强制 `structured_output=False`（不生成 `outputSchema`）、参数零 `anyOf`/`null` 联合类型，并显式声明完整的 `ToolAnnotations`。
+
+## 安全边界
+
+| 防护层 | 具体机制 | 限制与边界 |
+| :--- | :--- | :--- |
+| **OAuth 2.1 + PKCE** | RFC 9728 / 8414 发现、`S256` PKCE、RFC 9207 `iss`、RFC 7591 DCR 仅放行 Google 回调域名 | PBKDF2-HMAC-SHA256 口令（5 次错误锁 60 秒）、令牌哈希落盘、刷新轮换与一键 `revoke-all` |
+| **多目录白名单** | 本地只读 `allowed_roots.json` 每次调用实时生效；支持直接传绝对路径或 `workspace_set_dir` 切换 | 拦截 `../` 越界、符号链接逃逸、盘符根目录、系统目录及敏感 `data/` 目录 |
+| **SHA-256 精准补丁** | `workspace_read` 返回整文件 `sha256`；`workspace_patch` 校验 `expected_sha256` + 唯一匹配 + 原子替换 | 防止覆盖本机 IDE 并发修改，也避免写入中断损坏原文件 |
+| **两步回收站删除** | `workspace_delete` 必须先 `mode="preview"`（180 秒一次性令牌 + 文件签名绑定）再 `mode="trash"` | 纯 `ctypes` 调 Win32 `SHFileOperationW`（`FOF_ALLOWUNDO \| FOF_WANTNUKEWARNING`）加硬链接回滚；拒绝目录、符号链接与 `.git` |
+| **只读 Git 查询** | `git_read` 直接以参数列表执行白名单子命令，不经过 Shell 且强制 `GIT_TERMINAL_PROMPT=0` | 拦断 `-c`、`-C`、`--config`、`--git-dir`、`--upload-pack`、`file://`，且 `branches`/`tags`/`remotes`/`stash_list` 禁止附加参数 |
+| **受控命令隔离** | 最小白名单环境变量（`SAFE_SUBPROCESS_ENV_KEYS`）、高危命令拦截、Win32 Job Object（`KILL_ON_JOB_CLOSE`） | 拦截 `iex`、`Invoke-Expression`、`-enc`、`icacls`、`schtasks` 与敏感文件名；命令仍以当前 Windows 用户权限运行 |
+
+## 本地 Skill 整包加载
+
+很多本地 Agent Skill 并不是单个 Markdown 文件，还配套了 `references/` 规范、`assets/`（HTML/SVG 模板）和 `scripts/` 校验脚本。在 `%USERPROFILE%\.gemini-local-mcp\data\skill_sources.json` 中登记你要启用的技能根目录（模板见 [examples/skill_sources.example.json](./examples/skill_sources.example.json)）：
+
+1. **`skill_list(query="")`** 实时扫描已配置目录（无需重启），只返回 `name`、`description`、`skill_dir` 与 `resource_dirs`，节省上下文。
+2. **`skill_load(name)`** 返回完整 `SKILL.md` 正文，并分类给出同目录下 `references`、`assets`、`scripts` 的绝对路径清单。
+3. Gemini 用 `workspace_read` / `workspace_read_batch` 按需读模板，用 `run_command_task` 在目标项目目录下执行配套脚本。
+
+## 工具清单
+
+全部 27 个工具在 Streamable HTTP（Gemini App）与 Stdio（Antigravity / Gemini CLI）两端完全共用。
+
+| 分组 | 数量 | 工具名 | 安全标注 |
+| :--- | ---: | :--- | :--- |
+| **工作区与多目录沙箱** | 9 | `workspace_roots`、`workspace_set_dir`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`workspace_write`、`workspace_patch`、`workspace_search`、`workspace_delete` | 只读（5）· 普通写（3）· 回收站两步删（1） |
+| **只读 Git 查询** | 1 | `git_read` | 只读 |
+| **本地 Skill 加载** | 2 | `skill_list`、`skill_load` | 只读 |
+| **任务板与产物归档** | 6 | `task_create`、`task_list`、`task_get`、`task_update_step`、`task_update_status`、`task_archive_artifact` | 只读（2）· 普通写（4） |
+| **受控命令执行** | 3 | `run_command_task`、`run_status`、`run_cancel` | 只读（1）· 高风险（2） |
+| **定时调度与桌面通知** | 6 | `schedule_create`、`schedule_list`、`schedule_delete`、`schedule_run_now`、`schedule_daemon`、`windows_notify` | 只读（1）· 普通写（3）· 高风险（2） |
+
+<details>
+<summary><strong>核心源码入口与设计文档</strong></summary>
+
+- `mcp_server/server.py` — 27 个工具共享注册与 Stdio 入口
+- `mcp_server/remote_server.py` / `remote_auth.py` — Streamable HTTP（`/mcp`）、OAuth 2.1 + PKCE + DCR 与 `/consent` 授权页
+- `mcp_server/workspace_fs.py` / `windows_recycle.py` — 多目录沙箱、SHA-256 原子补丁、两步回收站删除
+- `mcp_server/git_tools.py` / `skills_loader.py` — 只读 Git 查询与本地 `SKILL.md` 渐进式加载
+- `mcp_server/command_runner.py` / `run_worker.py` — 最小环境变量执行器、高危拦截与 Win32 Job Object 清理
+- `mcp_server/task_board.py` / `scheduler.py` / `schedule_daemon.py` — SQLite 任务账本、非管理员本地调度守护进程与 Windows Toast
+- `scripts/start-gemini-remote.ps1` / `stop-remote-mcp.ps1` / `run_named_cf_stack.py` — 自动读取 `runtime.json` 的启停与托管脚本
+- [docs/gemini-bridge-upgrade-plan.md](./docs/gemini-bridge-upgrade-plan.md) — 架构对比与 P0/P1 安全加固记录
+
+</details>
+
+## 运维与回滚
+
+```powershell
+# 优雅停止本机 MCP 与 Cloudflare 隧道
+.\scripts\stop-remote-mcp.ps1
+
+# 紧急停服并立即吊销全部已签发的 Access / Refresh Token
+.\scripts\stop-remote-mcp.ps1 -RevokeTokens
+
+# 查看授权状态或轮换管理员口令（Owner Passcode）
+.\mcp_server\.venv\Scripts\python.exe .\mcp_server\manage_remote.py status
+.\mcp_server\.venv\Scripts\python.exe .\mcp_server\manage_remote.py rotate-passcode
+```
+
+<details>
+<summary><strong>可选：桌面双击快捷方式、Antigravity / Gemini CLI 接入与彻底回滚</strong></summary>
+
+### 创建 Windows 桌面双击启动快捷方式
+
+```powershell
+$desktop = [Environment]::GetFolderPath('Desktop')
+$shell = New-Object -ComObject WScript.Shell
+$sc = $shell.CreateShortcut((Join-Path $desktop "启动 Gemini Local MCP.lnk"))
+$sc.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$sc.Arguments = '-NoExit -ExecutionPolicy Bypass -File "D:\project\gemini-local-mcp\scripts\start-gemini-remote.ps1"'
+$sc.WorkingDirectory = "D:\project\gemini-local-mcp"
+$sc.Save()
+```
+
+### Antigravity / Gemini CLI（Stdio 模式）接入
+
+在客户端 MCP 配置中将 `command` 指向 `mcp_server\.venv\Scripts\python.exe`、`args` 指向 `<repo>\mcp_server\server.py`，并将 `GEMINI_TASK_DATA_DIR` 与 `GEMINI_TASK_WORKSPACE_ROOT` 指向 `%USERPROFILE%\.gemini-local-mcp\data` 和 `workspace`，即可与 Gemini App 共享同一套任务板与白名单。
+
+### 彻底回滚
+
+1. 运行 `.\scripts\stop-remote-mcp.ps1 -RevokeTokens` 停服并吊销全部令牌。
+2. 在 Gemini App **设置 → Connected Apps** 中移除自定义应用。
+3. 在 Cloudflare Zero Trust 删除 Named Tunnel 及对应 DNS 路由。
+4. 如需彻底清除本机凭据与日志，删除 `%USERPROFILE%\.gemini-local-mcp\` 即可。
+
+</details>
+
+## 许可协议
+
+[MIT](./LICENSE)

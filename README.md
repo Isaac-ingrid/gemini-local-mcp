@@ -1,83 +1,45 @@
 # gemini-local-mcp
 
-Local Windows MCP workspace for **Gemini App** (Web / Mobile via Streamable HTTP + OAuth 2.1 + Cloudflare Named Tunnel), **Antigravity**, and **Gemini CLI** (Stdio) — keeping **100% of code, compute, SQLite state, and OAuth credentials strictly on your local Windows machine**.
+English | [简体中文](./README.zh-CN.md)
 
-让 **Gemini App（网页 / 手机端）**、**Antigravity** 与 **Gemini CLI** 安全、可控地操作本机 Windows 项目目录、代码文件、Git 仓库、终端命令与本地 `SKILL.md` 技能包。
+A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), **Antigravity**, and **Gemini CLI** to allowlisted local project folders. Your source code, command execution, SQLite task board, and OAuth 2.1 keys stay strictly on your Windows machine behind an outbound Cloudflare Named Tunnel.
 
-## Key Capabilities
+[Quick Start](#quick-start) · [Architecture](#how-it-works) · [Security Boundaries](#security-boundaries) · [Tools (27)](#tool-reference) · [Local Skills](#local-skills-loader) · [Operations](#operations--rollback)
 
-- **Local-Only Code & Credentials**：MCP 服务端仅监听本机回环 `127.0.0.1:18865`，不开放任何入站端口；通过 Cloudflare Named Tunnel 纯出站提供 HTTPS `/mcp` 入口。运行时私密状态（OAuth 令牌、口令、隧道 Token、SQLite）与源码仓库物理分离，默认存放在 `%USERPROFILE%\.gemini-local-mcp\`。
-- **OAuth 2.1 + PKCE (`S256`) + RFC 7591 DCR**：严格校验 Google OAuth 回调域名白名单，本地授权页受 CSRF + PBKDF2-HMAC-SHA256 管理员口令（5 次错误锁定 60 秒）保护，令牌哈希落盘并支持一键紧急吊销。
-- **Allowlisted Multi-Root Sandbox**：通过本机只读配置 `allowed_roots.json` 授权多个项目根目录（实时读取免重启），支持对话内直接传绝对路径或调用 `workspace_set_dir` 动态切换；硬性隔离 `data/` 敏感目录、盘符根目录与 Windows 系统目录。
-- **Safe Code Editing & Deletion**：
-  - `workspace_read` 返回文件 `sha256`；`workspace_patch` 支持 `expected_sha256` 乐观锁、唯一匹配与同目录临时文件原子替换；
-  - `workspace_delete` 禁用永久硬删，采用 **180 秒一次性确认令牌 + 零依赖 Win32 `SHFileOperationW` 移入 Windows 回收站**（含硬链接回滚保护），拒绝删除目录、符号链接及 `.git`。
-- **Read-Only Git & Hardened Command Execution**：
-  - `git_read` 仅执行只读 Git 查询（免壳解析、`GIT_TERMINAL_PROMPT=0`、拦截 `-c`/`--git-dir`/`--upload-pack`/`file://` 等注入参数）；
-  - `run_command_task` 采用最小白名单环境变量、扩充 PowerShell/CMD 高危命令拦截、以及纯 `ctypes` Win32 **Job Object（`KILL_ON_JOB_CLOSE`）** 进程树隔离。
-- **Local `SKILL.md` Package Loader**：通过 `skill_sources.json` 渐进式发现本机技能包，`skill_list` 仅返回摘要，`skill_load` 返回完整 `SKILL.md` 及同目录 `references/`、`assets/`（HTML/SVG 模板）、`scripts/` 的绝对路径清单。
-- **Persistent Task Board & Scheduler**：内置 SQLite 任务板（`task_*`）、产物归档、Windows 计划任务（含非管理员本地守护进程回退）与原生桌面 Toast 通知。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/en/hero-light.svg">
+    <img src="./assets/readme/en/hero-light.svg" width="100%" alt="gemini-local-mcp overview: local Windows MCP server on 127.0.0.1:18865 with OAuth 2.1, allowlisted roots, SHA-256 patching, Recycle Bin deletion, read-only Git, and SKILL.md package loading">
+  </picture>
+</p>
 
-## Architecture & Directory Layout
+## When to Use (and Non-Goals)
 
-```text
-gemini-local-mcp/                       # Pure source repository (safe for GitHub)
-├── mcp_server/
-│   ├── server.py                       # Shared 27 MCP tools + Stdio entrypoint
-│   ├── remote_server.py                # Streamable HTTP (/mcp) + OAuth 2.1 endpoints
-│   ├── remote_auth.py                  # SQLite OAuth 2.1 / PKCE / DCR / Owner Passcode
-│   ├── manage_remote.py                # Local owner CLI (init / status / rotate-passcode / revoke-all)
-│   ├── config.py                       # Separated runtime state & allowlisted roots loader
-│   ├── workspace_fs.py                 # Sandbox FS, SHA-256 atomic patching, two-step delete
-│   ├── windows_recycle.py              # Zero-dependency Win32 SHFileOperationW + hardlink rollback
-│   ├── git_tools.py                    # Read-only Git inspection with flag injection guards
-│   ├── skills_loader.py                # Local SKILL.md progressive discovery & companion file map
-│   ├── command_runner.py               # Minimal-env runner, blocklist, Win32 Job Object isolation
-│   ├── run_worker.py                   # Detached background worker with Job Object cleanup
-│   ├── task_board.py                   # SQLite task board & artifact archiver
-│   ├── scheduler.py / schedule_daemon.py
-│   └── tests/                          # Unit + Stdio E2E + Remote OAuth 2.1 Streamable HTTP E2E
-├── scripts/
-│   ├── start-gemini-remote.ps1         # One-click launcher (reads ~/.gemini-local-mcp/runtime.json)
-│   ├── stop-remote-mcp.ps1             # Stop processes (+ optional -RevokeTokens)
-│   └── run_named_cf_stack.py           # Combined local MCP + cloudflared supervisor
-├── examples/                           # Sanitized config templates (runtime / allowed_roots / skill_sources)
-├── docs/                               # Design & upgrade notes
-└── .agents/skills/task-mode/SKILL.md
+- **Use this when:** you run Windows and want Gemini App (Web or Mobile) to inspect code, apply SHA-256 locked patches, query Git, load local `SKILL.md` packs, or run build/test commands inside specific folders without moving code to a VPS or installing browser DOM extensions.
+- **Also fits:** teams sharing one local toolset and SQLite task board across **Gemini App** (Streamable HTTP), **Antigravity** (Stdio), and **Gemini CLI** (Stdio).
+- **Not a fit for:** macOS/Linux-only workstations (Windows Recycle Bin `SHFileOperationW`, Win32 Job Objects, and Toast notifications are Windows-specific), or users looking for a browser extension that injects approval overlays into `gemini.google.com`.
 
-%USERPROFILE%\.gemini-local-mcp\        # Local private state (NEVER committed to Git)
-├── runtime.json                        # Your public_url, port, protocol, paths
-├── bin\cloudflared.exe                 # Standalone Cloudflare Tunnel binary
-├── data\                               # oauth.db, owner_credentials.json, cf_tunnel_token.txt,
-│                                       # tasks.db, allowed_roots.json, skill_sources.json
-└── workspace\                          # Default sandbox workspace (inbox / tasks / artifacts / schedules)
-```
+> [!IMPORTANT]
+> **Gemini App Mode Requirement:** Custom Connected Apps (MCP) attach in Gemini's **Chat** mode via `@Gemini Task Workspace`. Gemini's cloud-sandbox **Task** mode does not mount personal custom MCP servers on Windows.
 
-## MCP Tools (27)
+## Quick Start
 
-- **Workspace & Multi-Root Sandbox (9)**: `workspace_roots`, `workspace_set_dir`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `workspace_write`, `workspace_patch`, `workspace_search`, `workspace_delete`
-- **Read-Only Git (1)**: `git_read`
-- **Local Skills Loader (2)**: `skill_list`, `skill_load`
-- **Task Board & Artifacts (6)**: `task_create`, `task_list`, `task_get`, `task_update_step`, `task_update_status`, `task_archive_artifact`
-- **Controlled Command Runner (3)**: `run_command_task`, `run_status`, `run_cancel`
-- **Scheduler & Notifications (6)**: `schedule_create`, `schedule_list`, `schedule_delete`, `schedule_run_now`, `schedule_daemon`, `windows_notify`
+**Prerequisites:** Windows 10/11 (verified on Windows 11 + Python 3.14), Python 3.10+, [`uv`](https://docs.astral.sh/uv/), and a Cloudflare Named Tunnel on a standard HTTPS domain (Google OAuth rejects bare IPs and non-443 ports).
 
-> All 27 tools enforce Gemini App strict MCP schema compatibility: `structured_output=False` (no `outputSchema`), zero `anyOf`/`null` union types, and explicit `ToolAnnotations`.
-
-## Quick Start (Windows + Gemini App)
-
-### 1. Install Dependencies
-
-Requires Python 3.10+ (tested on Python 3.14) and [`uv`](https://docs.astral.sh/uv/):
+### 1. Install and run local tests first
 
 ```powershell
 cd mcp_server
 uv sync
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### 2. Prepare Private State Directory (`~/.gemini-local-mcp`)
+**Done when:** all 12 tests pass (`test_server.py` and `test_remote_mcp.py`), confirming local OAuth 2.1 + PKCE + Streamable HTTP, SHA-256 patching, Windows Recycle Bin deletion, read-only Git guards, and zero `outputSchema`/`anyOf` drift.
 
-Keep private credentials outside your code directories:
+### 2. Separate private state from source code
+
+Keep OAuth databases, passcodes, and tunnel tokens outside your code repositories so allowlisting `D:\project` never exposes credentials:
 
 ```powershell
 $state = Join-Path $env:USERPROFILE ".gemini-local-mcp"
@@ -87,41 +49,127 @@ Copy-Item .\examples\allowed_roots.example.json "$state\data\allowed_roots.json"
 Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 ```
 
-1. Download official `cloudflared-windows-amd64.exe` into `%USERPROFILE%\.gemini-local-mcp\bin\cloudflared.exe`.
-2. Create a Cloudflare Named Tunnel routing `https://mcp.example.com` → `http://127.0.0.1:18865`, and save the Tunnel Token into `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`.
-3. Update `%USERPROFILE%\.gemini-local-mcp\runtime.json` with your `public_url` and local paths.
+1. Place the official `cloudflared.exe` binary in `%USERPROFILE%\.gemini-local-mcp\bin\cloudflared.exe`.
+2. In Cloudflare Zero Trust, create a Named Tunnel routing `https://mcp.example.com` to `http://127.0.0.1:18865`, and save its token in `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`.
+3. Edit `%USERPROFILE%\.gemini-local-mcp\runtime.json` with your `public_url` and local paths.
 
-### 3. Start / Stop
+### 3. Start the local stack and pair Gemini App
 
 ```powershell
-# Start local MCP + Cloudflare Named Tunnel (Ctrl+C stops both cleanly)
 .\scripts\start-gemini-remote.ps1
+```
 
-# Stop running processes
+1. Open `https://gemini.google.com` -> **Settings** -> **Connected Apps** -> **Add a custom app** and enter `https://mcp.example.com/mcp`.
+2. On the local OAuth consent page, approve with the `owner_passcode` generated in `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json`.
+3. Switch to **Chat** mode, type `@Gemini Task Workspace`, and ask it to call `workspace_roots`.
+
+**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http"}`, `https://gemini.google.com/devmode` shows `27 / 27 tools`, and `workspace_roots` returns your allowlisted roots and active Git branch.
+
+> [!TIP]
+> To cut down repetitive confirmation dialogs on read-only operations, open **Connected Apps -> Gemini Task Workspace Remote -> Permissions** in Gemini and mark trusted read-only tools (`workspace_roots`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `git_read`, `skill_list`, `skill_load`) as **Always allow**, while keeping `run_command_task` and `workspace_delete` on **Ask every time**.
+
+## How It Works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/en/architecture-light.svg">
+    <img src="./assets/readme/en/architecture-light.svg" width="100%" alt="Three-zone trust boundary diagram: Gemini App connects over Cloudflare Named Tunnel to 127.0.0.1:18865, separating allowlisted project roots from the isolated private data directory">
+  </picture>
+</p>
+
+- **Zero inbound Windows ports:** `remote_server.py` binds strictly to `127.0.0.1:18865` with DNS rebinding protection (`TransportSecuritySettings`); `cloudflared` opens outbound-only HTTP/2 tunnels to Cloudflare Edge.
+- **Physical separation of code and state:** `config.py` resolves `%USERPROFILE%\.gemini-local-mcp\data` when no repo-local `data/` folder exists. All path resolvers reject any target inside `data/`, drive roots, or top-level Windows OS directories.
+- **Gemini App schema hygiene:** All 27 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null` unions in input parameters, and declare explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+
+## Security Boundaries
+
+| Layer | Concrete Mechanism | Scope / Limit |
+| :--- | :--- | :--- |
+| **OAuth 2.1 + PKCE** | RFC 9728 + RFC 8414 discovery, `S256` PKCE, RFC 9207 `iss`, RFC 7591 DCR restricted to Google redirect hosts | PBKDF2-HMAC-SHA256 passcode (5-attempt 60s lockout), SHA-256 hashed tokens, refresh rotation, instant `revoke-all` |
+| **Allowlisted Roots** | Local read-only `allowed_roots.json` reloaded per call; direct absolute paths or `workspace_set_dir` switching | Blocks `../` escape, symlink traversal, drive roots, Windows OS dirs, and `data/` |
+| **Surgical Patching** | `workspace_read` returns file `sha256`; `workspace_patch` enforces `expected_sha256` + unique match + atomic `os.replace` | Prevents overwriting concurrent local IDE edits or partial writes on crash |
+| **Two-Step Recycle Bin** | `workspace_delete` requires `mode="preview"` (180s one-time token + stat/SHA-256 bind) then `mode="trash"` | Uses Win32 `SHFileOperationW` (`FOF_ALLOWUNDO \| FOF_WANTNUKEWARNING`) with hardlink rollback; refuses dirs, symlinks, `.git` |
+| **Read-Only Git** | `git_read` runs allowlisted subcommands directly without a shell and `GIT_TERMINAL_PROMPT=0` | Blocks `-c`, `-C`, `--config`, `--git-dir`, `--upload-pack`, `file://`, and extra args on `branches`/`tags`/`remotes`/`stash_list` |
+| **Command Isolation** | Minimal allowlisted env (`SAFE_SUBPROCESS_ENV_KEYS`), PowerShell/CMD blocklist, pure-`ctypes` Win32 Job Object (`KILL_ON_JOB_CLOSE`) | Blocks `iex`, `Invoke-Expression`, `-enc`, `icacls`, `schtasks`, and credential filenames; runs under your Windows user account |
+
+## Local Skills Loader
+
+Many agent skills are not single Markdown files—they ship `references/` guides, `assets/` HTML/SVG templates, and `scripts/` validators. Register your local skill roots once in `%USERPROFILE%\.gemini-local-mcp\data\skill_sources.json` (see [examples/skill_sources.example.json](./examples/skill_sources.example.json)):
+
+1. **`skill_list(query="")`** scans configured sources live (no restart needed) and returns only `name`, `description`, `skill_dir`, and `resource_dirs` to keep context compact.
+2. **`skill_load(name)`** returns the full `SKILL.md` text plus categorized absolute paths for `references`, `assets`, and `scripts`.
+3. Gemini reads needed templates with `workspace_read` / `workspace_read_batch` and executes helper scripts via `run_command_task` while keeping `cwd` on your target project.
+
+## Tool Reference
+
+All 27 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravity / Gemini CLI).
+
+| Group | Count | Tools | Annotations |
+| :--- | ---: | :--- | :--- |
+| **Workspace & Roots** | 9 | `workspace_roots`, `workspace_set_dir`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `workspace_write`, `workspace_patch`, `workspace_search`, `workspace_delete` | Read-only (5) · Non-destructive write (3) · Destructive two-step trash (1) |
+| **Read-Only Git** | 1 | `git_read` | Read-only |
+| **Local Skills** | 2 | `skill_list`, `skill_load` | Read-only |
+| **Task Board & Artifacts** | 6 | `task_create`, `task_list`, `task_get`, `task_update_step`, `task_update_status`, `task_archive_artifact` | Read-only (2) · Non-destructive write (4) |
+| **Command Runner** | 3 | `run_command_task`, `run_status`, `run_cancel` | Read-only (1) · Destructive (2) |
+| **Scheduler & Toast** | 6 | `schedule_create`, `schedule_list`, `schedule_delete`, `schedule_run_now`, `schedule_daemon`, `windows_notify` | Read-only (1) · Non-destructive (3) · Destructive (2) |
+
+<details>
+<summary><strong>Repository structure & key entry points</strong></summary>
+
+- `mcp_server/server.py` — Shared 27-tool registration and Stdio entrypoint
+- `mcp_server/remote_server.py` / `remote_auth.py` — Streamable HTTP (`/mcp`), OAuth 2.1 + PKCE + DCR, and `/consent` UI
+- `mcp_server/workspace_fs.py` / `windows_recycle.py` — Multi-root sandbox, SHA-256 atomic patching, two-step Recycle Bin delete
+- `mcp_server/git_tools.py` / `skills_loader.py` — Read-only Git inspection and progressive local `SKILL.md` loader
+- `mcp_server/command_runner.py` / `run_worker.py` — Minimal-env execution, blocklist, and Win32 Job Object cleanup
+- `mcp_server/task_board.py` / `scheduler.py` / `schedule_daemon.py` — SQLite task ledger, local daemon fallback, Windows Toast notifications
+- `scripts/start-gemini-remote.ps1` / `stop-remote-mcp.ps1` / `run_named_cf_stack.py` — Start/stop supervisor reading `runtime.json`
+- [docs/gemini-bridge-upgrade-plan.md](./docs/gemini-bridge-upgrade-plan.md) — Architecture notes and P0/P1 hardening design
+
+</details>
+
+## Operations & Rollback
+
+```powershell
+# Stop local MCP and cloudflared cleanly
 .\scripts\stop-remote-mcp.ps1
 
-# Emergency stop + immediately revoke all issued OAuth tokens
+# Emergency stop + revoke all issued OAuth access and refresh tokens immediately
 .\scripts\stop-remote-mcp.ps1 -RevokeTokens
 
-# Inspect status or rotate Owner Passcode
+# Check OAuth status or rotate Owner Passcode
 .\mcp_server\.venv\Scripts\python.exe .\mcp_server\manage_remote.py status
 .\mcp_server\.venv\Scripts\python.exe .\mcp_server\manage_remote.py rotate-passcode
 ```
 
-### 4. Connect in Gemini App
+<details>
+<summary><strong>Optional: Windows Desktop shortcut, Stdio setup (Antigravity / Gemini CLI), and full rollback</strong></summary>
 
-1. Open `https://gemini.google.com` → **Settings → Connected Apps → Add a custom app** and enter `https://mcp.example.com/mcp`.
-2. On the local OAuth consent page, enter the `owner_passcode` generated in `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json`.
-3. In **`Chat` mode** (not cloud `Task` mode), type `@` and select **`Gemini Task Workspace`**.
-4. Optional: Open `https://gemini.google.com/devmode` → **Tool schemas → Sync schema** to verify all `27 / 27 tools`, and mark trusted read-only tools as **Always allow** under Connected Apps permissions.
-
-## Run Tests
+### Create a Windows Desktop double-click shortcut
 
 ```powershell
-cd mcp_server
-.\.venv\Scripts\python.exe -m pytest -v
+$desktop = [Environment]::GetFolderPath('Desktop')
+$shell = New-Object -ComObject WScript.Shell
+$sc = $shell.CreateShortcut((Join-Path $desktop "Start Gemini Local MCP.lnk"))
+$sc.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$sc.Arguments = '-NoExit -ExecutionPolicy Bypass -File "D:\project\gemini-local-mcp\scripts\start-gemini-remote.ps1"'
+$sc.WorkingDirectory = "D:\project\gemini-local-mcp"
+$sc.Save()
 ```
+
+### Stdio client configuration (Antigravity / Gemini CLI)
+
+Point your client's MCP JSON to `mcp_server\.venv\Scripts\python.exe` with `args: ["<repo>\\mcp_server\\server.py"]` and set `GEMINI_TASK_DATA_DIR` / `GEMINI_TASK_WORKSPACE_ROOT` to `%USERPROFILE%\.gemini-local-mcp\data` and `workspace` so local and remote sessions share one ledger.
+
+### Full rollback
+
+1. Run `.\scripts\stop-remote-mcp.ps1 -RevokeTokens`.
+2. Remove the custom app under Gemini **Settings -> Connected Apps**.
+3. Delete the Named Tunnel and DNS route in Cloudflare Zero Trust.
+4. Delete `%USERPROFILE%\.gemini-local-mcp\` if you want to remove all local OAuth databases, tokens, and logs.
+
+</details>
 
 ## License
 
-[MIT](LICENSE)
+[MIT](./LICENSE)

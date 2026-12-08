@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" role="img" aria-labelledby="en-arch-light-title en-arch-light-desc">
+  <title id="en-arch-light-title">gemini-local-mcp architecture and trust boundaries</title>
+  <desc id="en-arch-light-desc">Three-zone system diagram showing Gemini App connecting through Cloudflare Named Tunnel to the local loopback MCP server on 127.0.0.1:18865, separating allowlisted project directories from the protected private state directory.</desc>
+
+  <g id="canvas">
+    <rect x="8" y="8" width="1184" height="444" rx="22" fill="#F7F7F5" stroke="#DFDFE4" stroke-width="1.5"/>
+  </g>
+
+  <g id="header" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <text x="48" y="54" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" letter-spacing="1.2" fill="#2B4270" data-theme-role="accent-text">TRUST BOUNDARY &amp; DATA FLOW</text>
+    <text x="48" y="88" font-size="26" font-weight="700" fill="#131620">Outbound tunnel ingress · Loopback execution · Isolated state</text>
+  </g>
+
+  <g id="zone-client" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <rect x="48" y="118" width="276" height="294" rx="14" fill="#FFFFFF" stroke="#DFDFE4" stroke-width="1.5"/>
+    <text x="72" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#676F82">ZONE 1 · CLIENT</text>
+    <text x="72" y="186" font-size="22" font-weight="700" fill="#131620">Gemini App</text>
+    <text x="72" y="214" font-size="18" fill="#383E4C">Web &amp; Mobile Chat</text>
+    <text x="72" y="240" font-size="18" fill="#383E4C">@Gemini Task Workspace</text>
+
+    <line x1="72" y1="266" x2="300" y2="266" stroke="#E6E7EC" stroke-width="1"/>
+    <text x="72" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#2B4270" data-theme-role="accent-text">HTTPS · TLS 1.3</text>
+    <text x="72" y="326" font-size="17" fill="#676F82">Cloudflare Named Tunnel</text>
+    <text x="72" y="352" font-size="17" fill="#676F82">Outbound-only HTTP/2</text>
+    <text x="72" y="378" font-size="17" fill="#676F82">Zero open Windows ports</text>
+  </g>
+
+  <g id="arrow-1">
+    <line x1="332" y1="264" x2="394" y2="264" stroke="#2B4270" stroke-width="2.5"/>
+    <polygon points="406,264 392,256 392,272" fill="#2B4270"/>
+    <text x="366" y="246" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#2B4270" data-theme-role="accent-text">/mcp</text>
+  </g>
+
+  <g id="zone-server" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <rect x="414" y="118" width="356" height="294" rx="14" fill="#FFFFFF" stroke="#131620" stroke-width="1.5" data-theme-role="focal-card"/>
+    <rect x="438" y="140" width="234" height="30" rx="6" fill="#EDF1F8"/>
+    <text x="450" y="161" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#2B4270" data-theme-role="accent-text">127.0.0.1:18865 ONLY</text>
+
+    <text x="438" y="204" font-size="22" font-weight="700" fill="#131620">Local MCP Runtime</text>
+    <text x="438" y="234" font-size="18" fill="#383E4C">OAuth 2.1 + PKCE + Google DCR</text>
+    <text x="438" y="262" font-size="18" fill="#383E4C">Owner Passcode consent + CSRF</text>
+
+    <line x1="438" y1="284" x2="746" y2="284" stroke="#E6E7EC" stroke-width="1"/>
+    <text x="438" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#131620">27 Tools · 4 Guard Layers</text>
+    <text x="438" y="344" font-size="17" fill="#676F82">Allowlist FS · SHA-256 Patch · Trash</text>
+    <text x="438" y="372" font-size="17" fill="#676F82">Read-only Git · Job Object · Skills</text>
+  </g>
+
+  <g id="arrow-2">
+    <line x1="778" y1="200" x2="840" y2="200" stroke="#2B4270" stroke-width="2.5"/>
+    <polygon points="852,200 838,192 838,208" fill="#2B4270"/>
+    <text x="812" y="182" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#2B4270" data-theme-role="accent-text">R/W</text>
+  </g>
+
+  <g id="arrow-3">
+    <line x1="778" y1="340" x2="844" y2="340" stroke="#676F82" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="812" y="322" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#676F82">LOCK</text>
+  </g>
+
+  <g id="zone-storage" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <rect x="860" y="118" width="292" height="148" rx="14" fill="#FFFFFF" stroke="#DFDFE4" stroke-width="1.5"/>
+    <text x="884" y="150" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#2B4270" data-theme-role="accent-text">ALLOWLISTED ROOTS</text>
+    <text x="884" y="180" font-size="19" font-weight="700" fill="#131620">Code &amp; Skill Folders</text>
+    <text x="884" y="210" font-size="17" fill="#383E4C">Default workspace + projects</text>
+    <text x="884" y="236" font-size="17" fill="#676F82">D:\project · D:\agent (live)</text>
+
+    <rect x="860" y="282" width="292" height="130" rx="14" fill="#ECEEF2" stroke="#DFDFE4" stroke-width="1.5"/>
+    <text x="884" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#131620">ISOLATED STATE (DENIED)</text>
+    <text x="884" y="344" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#383E4C">~/.gemini-local-mcp/data</text>
+    <text x="884" y="372" font-size="17" fill="#383E4C">oauth.db · tokens · configs</text>
+    <text x="884" y="396" font-size="16" fill="#383E4C">Blocked from all MCP tools</text>
+  </g>
+</svg>

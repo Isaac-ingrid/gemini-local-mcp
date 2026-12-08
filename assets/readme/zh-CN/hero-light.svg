@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="zh-hero-light-title zh-hero-light-desc">
+  <title id="zh-hero-light-title">gemini-local-mcp 项目概览</title>
+  <desc id="zh-hero-light-desc">gemini-local-mcp 的本地优先 Windows MCP 架构概览，展示回环监听 127.0.0.1:18865、OAuth 2.1 鉴权、白名单目录、SHA-256 补丁编辑、回收站两步删除、只读 Git 与本地 SKILL.md 加载能力。</desc>
+
+  <g id="frame">
+    <rect x="8" y="8" width="1184" height="384" rx="22" fill="#F7F7F5" stroke="#DFDFE4" stroke-width="1.5"/>
+  </g>
+
+  <g id="left-copy" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <rect x="52" y="48" width="4" height="24" rx="2" fill="#2B4270"/>
+    <text x="68" y="66" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" letter-spacing="1.0" fill="#2B4270" data-theme-role="accent-text">WINDOWS 本地 MCP 服务端 · OAUTH 2.1</text>
+
+    <text x="52" y="132" font-size="52" font-weight="700" letter-spacing="-1.4" fill="#131620">gemini-local-mcp</text>
+
+    <text x="52" y="178" font-size="21" font-weight="500" fill="#383E4C">让 Gemini App 安全操作本机 Windows 目录</text>
+    <text x="52" y="210" font-size="21" font-weight="500" fill="#383E4C">代码、算力、数据库与 OAuth 密钥全部留在本机</text>
+
+    <line x1="52" y1="240" x2="540" y2="240" stroke="#E6E7EC" stroke-width="1"/>
+
+    <text x="52" y="276" font-size="19" font-weight="600" fill="#131620">27 个受控工具 · 0 入站端口 · 纯出站隧道</text>
+    <text x="52" y="308" font-size="18" fill="#676F82">仅监听 127.0.0.1:18865，经 Cloudflare Named Tunnel 接入</text>
+    <text x="52" y="336" font-size="18" fill="#676F82">一套服务端同时支持 Gemini App · Antigravity · Gemini CLI</text>
+  </g>
+
+  <g id="focal-proof-card" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <rect x="588" y="40" width="564" height="320" rx="16" fill="#FFFFFF" stroke="#131620" stroke-width="1.5" data-theme-role="focal-card"/>
+
+    <rect x="612" y="62" width="166" height="30" rx="6" fill="#EDF1F8"/>
+    <text x="624" y="83" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#2B4270" data-theme-role="accent-text">MCP 2025-11-25</text>
+    <text x="794" y="83" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#676F82">POST /mcp · PKCE S256</text>
+
+    <line x1="612" y1="108" x2="1128" y2="108" stroke="#E6E7EC" stroke-width="1"/>
+
+    <text x="612" y="142" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#2B4270" data-theme-role="accent-text">01</text>
+    <text x="648" y="142" font-size="19" font-weight="700" fill="#131620">多目录白名单 + 只读 Git 查询</text>
+    <text x="648" y="168" font-size="17" fill="#676F82">对话内直切授权根目录；git_read 免 Shell 防参数注入</text>
+
+    <text x="612" y="208" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#2B4270" data-theme-role="accent-text">02</text>
+    <text x="648" y="208" font-size="19" font-weight="700" fill="#131620">SHA-256 精准补丁 + 回收站两步删</text>
+    <text x="648" y="234" font-size="17" fill="#676F82">乐观锁防覆盖、原子替换；删除只进系统回收站不硬删</text>
+
+    <text x="612" y="274" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#2B4270" data-theme-role="accent-text">03</text>
+    <text x="648" y="274" font-size="19" font-weight="700" fill="#131620">本地 Skill 整包加载 + 进程树隔离</text>
+    <text x="648" y="300" font-size="17" fill="#676F82">按需读取模板与脚本；最小 Env + Win32 Job Object 清理</text>
+
+    <line x1="612" y1="318" x2="1128" y2="318" stroke="#E6E7EC" stroke-width="1"/>
+    <text x="612" y="346" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#383E4C">pytest 12 项全绿 · 零 outputSchema · 零 anyOf 严格兼容</text>
+  </g>
+</svg>
