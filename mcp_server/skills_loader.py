@@ -46,7 +46,7 @@ def load_skill_source_dirs(cfg: WorkspaceConfig) -> list[Path]:
     raw_candidates: list[str] = []
     if cfg.skill_sources_file.exists():
         try:
-            payload = json.loads(cfg.skill_sources_file.read_text(encoding="utf-8"))
+            payload = json.loads(cfg.skill_sources_file.read_text(encoding="utf-8-sig"))
             if isinstance(payload, dict) and isinstance(payload.get("sources"), list):
                 for item in payload["sources"]:
                     if isinstance(item, str) and item.strip():

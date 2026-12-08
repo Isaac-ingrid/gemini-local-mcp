@@ -31,7 +31,7 @@ def _load_runtime_json(runtime_config_arg: str) -> dict[str, Any]:
     for path in candidates:
         if path.is_file():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
                     return data
             except Exception:

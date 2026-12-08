@@ -115,7 +115,7 @@ def load_allowed_roots(cfg: WorkspaceConfig) -> dict[str, Path]:
     candidates: list[tuple[str, str]] = []
     if cfg.allowed_roots_file.exists():
         try:
-            payload = json.loads(cfg.allowed_roots_file.read_text(encoding="utf-8"))
+            payload = json.loads(cfg.allowed_roots_file.read_text(encoding="utf-8-sig"))
             raw_roots: Any = payload.get("roots", {}) if isinstance(payload, dict) else {}
             if isinstance(raw_roots, dict):
                 for alias, path_val in raw_roots.items():
@@ -154,7 +154,7 @@ def get_active_dir(cfg: WorkspaceConfig) -> Path:
     allowed = load_allowed_roots(cfg)
     if cfg.active_dir_file.exists():
         try:
-            payload = json.loads(cfg.active_dir_file.read_text(encoding="utf-8"))
+            payload = json.loads(cfg.active_dir_file.read_text(encoding="utf-8-sig"))
             saved = payload.get("active_dir", "") if isinstance(payload, dict) else ""
             if isinstance(saved, str) and saved.strip():
                 candidate = Path(saved).resolve()
