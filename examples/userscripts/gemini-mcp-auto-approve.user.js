@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Local MCP Safe Auto-Approve
 // @namespace    https://github.com/Isaac-ingrid/gemini-local-mcp
-// @version      0.3.7
-// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards on gemini.google.com, plus an optional per-conversation safety-gated "Auto 是" toggle (max 5/chat, auto-pauses on chat switch).
+// @version      0.3.9
+// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards on gemini.google.com (English & Chinese UI), plus an optional per-chat safety-gated "Auto Yes / Auto 是" toggle (max 5/chat, auto-pauses on chat switch).
 // @match        https://gemini.google.com/*
 // @noframes
 // @run-at       document-idle
@@ -41,16 +41,21 @@
     'Manage Schedule Daemon',
   ];
 
-  /* Extra safety denylist for the optional "Auto 是" quick-reply continuation chip */
+  /* Extra safety denylist for the optional "Auto Yes / Auto 是" quick-reply continuation chip */
   const YES_DENY_TOKENS = [
     '删除',
     '回收站',
     '清空',
     '格式化',
     '强制覆盖',
-    'git push',
     '推送到远端',
     '推送到 github',
+    'delete',
+    'recycle bin',
+    'move to trash',
+    'overwrite',
+    'rm -rf',
+    'git push',
     'reset --hard',
     'force',
     'workspace_delete',
@@ -174,6 +179,12 @@
     return (window.location.pathname || '/').trim();
   }
 
+  const IS_ZH =
+    ((document.documentElement && document.documentElement.lang) || navigator.language || '')
+      .toLowerCase()
+      .startsWith('zh');
+  const AUTO_YES_LABEL = IS_ZH ? 'Auto \u662F' : 'Auto Yes';
+
   let mcpEnabled = loadBool(STORAGE_KEY_MCP, true);
   /* Always start Auto 是 as OFF on page load and auto-pause on chat switch */
   let yesEnabled = false;
@@ -215,6 +226,11 @@
     return rect.width > 0 && rect.height > 0;
   }
 
+  function normalizeForMatch(text) {
+    /* Gemini UI renders snake_case MCP tool names with spaces, e.g. "workspace write batch" */
+    return (text || '').toLowerCase().split('_').join(' ').split('-').join(' ');
+  }
+
   function findCardContainer(btn) {
     const known = btn.closest(
       '[role="dialog"], mat-dialog-container, .mdc-dialog, [data-test-id*="confirm"], [data-test-id*="permission"], [class*="confirm"], [class*="permission"], [class*="consent"], [class*="tool"], [class*="card"]'
@@ -228,7 +244,11 @@
       const txt = (cur.innerText || '').trim();
       if (txt.length >= 12 && txt.length <= 2500) {
         best = cur;
-        if (ALLOW_TOKENS.some((tok) => txt.includes(tok)) || DENY_TOKENS.some((tok) => txt.includes(tok))) {
+        const norm = normalizeForMatch(txt);
+        if (
+          ALLOW_TOKENS.some((tok) => norm.includes(normalizeForMatch(tok))) ||
+          DENY_TOKENS.some((tok) => norm.includes(normalizeForMatch(tok)))
+        ) {
           return cur;
         }
       }
@@ -252,13 +272,14 @@
 
   function matchAllowedTool(text) {
     if (!text) return { allowed: null, denied: null };
+    const norm = normalizeForMatch(text);
     for (const deny of DENY_TOKENS) {
-      if (text.includes(deny)) {
+      if (norm.includes(normalizeForMatch(deny))) {
         return { allowed: null, denied: deny };
       }
     }
     for (const allow of ALLOW_TOKENS) {
-      if (text.includes(allow)) {
+      if (norm.includes(normalizeForMatch(allow))) {
         return { allowed: allow, denied: null };
       }
     }
@@ -266,9 +287,9 @@
   }
 
   function findYesDenyReason(text) {
-    const lower = (text || '').toLowerCase();
+    const norm = normalizeForMatch(text);
     for (const token of YES_DENY_TOKENS) {
-      if (lower.includes(token.toLowerCase())) {
+      if (norm.includes(normalizeForMatch(token))) {
         return token;
       }
     }
@@ -331,12 +352,15 @@
       const chatCount = getChatYesCount();
       yesBtn.style.background = yesEnabled ? '#0f766e' : '#334155';
       yesBtn.textContent = yesEnabled
-        ? 'Auto \u662F: ON (' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + ')'
-        : 'Auto \u662F: OFF (' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + ')';
-      yesBtn.title =
-        'Per-chat toggle: auto-click Gemini "是 / 继续" chip (max ' +
-        MAX_AUTO_YES_PER_CHAT +
-        ' per chat; automatically turns OFF when switching chats; blocks delete/push/command prompts).';
+        ? AUTO_YES_LABEL + ': ON (' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + ')'
+        : AUTO_YES_LABEL + ': OFF (' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + ')';
+      yesBtn.title = IS_ZH
+        ? '按对话独立开关：自动点 Gemini 回复末尾的「是 / 继续」（每对话最多 ' +
+          MAX_AUTO_YES_PER_CHAT +
+          ' 次，切对话自动关闭，含删除/推送/执行命令时自动拦截）。'
+        : 'Per-chat toggle: auto-click Gemini follow-up "Yes / Continue" chip (max ' +
+          MAX_AUTO_YES_PER_CHAT +
+          ' per chat; auto-pauses when switching chats; blocks delete/push/command prompts).';
     }
 
     mcpBtn.addEventListener('click', () => {
@@ -492,6 +516,6 @@
     }
   }
 
-  console.info('[MCP Auto] v0.3.7 loaded in DOM sandbox');
+  console.info('[MCP Auto] v0.3.9 loaded in DOM sandbox');
   setInterval(scanAndApprove, SCAN_INTERVAL_MS);
 })();

@@ -18,7 +18,7 @@ A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), 
 
 - **Use this when:** you run Windows and want Gemini App (Web or Mobile) to inspect code, apply SHA-256 locked patches, query Git, load local `SKILL.md` packs, or run build/test commands inside specific folders without moving code to a VPS or installing browser DOM extensions.
 - **Also fits:** teams sharing one local toolset and SQLite task board across **Gemini App** (Streamable HTTP), **Antigravity** (Stdio), and **Gemini CLI** (Stdio).
-- **Not a fit for:** macOS/Linux-only workstations (Windows Recycle Bin `SHFileOperationW`, Win32 Job Objects, and Toast notifications are Windows-specific), or users looking for a browser extension that injects approval overlays into `gemini.google.com`.
+- **Not a fit for:** macOS/Linux-only workstations (Windows Recycle Bin `SHFileOperationW`, Win32 Job Objects, and Toast notifications are Windows-specific), or users looking for a browser-DOM extension as the core bridge (the MCP server itself needs zero browser extensions; an optional Tampermonkey helper is included separately for reducing click fatigue).
 
 > [!IMPORTANT]
 > **Gemini App Mode Requirement:** Custom Connected Apps (MCP) attach in Gemini's **Chat** mode via `@Gemini Task Workspace`. Gemini's cloud-sandbox **Task** mode does not mount personal custom MCP servers on Windows.
@@ -94,7 +94,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 **Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":32}`, `https://gemini.google.com/devmode` shows `32 / 32 tools`, and `workspace_brief` returns your allowlisted roots, Git summary, and top-level files.
 
 > [!TIP]
-> To cut down repetitive confirmation dialogs on read-only operations, open **Connected Apps -> Gemini Task Workspace Remote -> Permissions** in Gemini and mark trusted read-only tools (`workspace_roots`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `git_read`, `skill_list`, `skill_load`) as **Always allow**, while keeping `run_command_task` and `workspace_delete` on **Ask every time**.
+> To cut down repetitive confirmation dialogs, open **Connected Apps -> Gemini Task Workspace Remote -> Permissions** in Gemini and mark trusted read-only tools (`workspace_roots`, `workspace_brief`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `git_read`, `skill_list`, `skill_load`, `spec_status`) as **Always allow**, while keeping `run_command_task` and `workspace_delete` on **Ask every time**. If Gemini Web resets permissions across sessions, see the optional Tampermonkey helper below.
 
 ## How It Works
 
@@ -109,6 +109,18 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 - **Zero inbound Windows ports:** `remote_server.py` binds strictly to `127.0.0.1:18865` with DNS rebinding protection (`TransportSecuritySettings`); `cloudflared` opens outbound-only HTTP/2 tunnels to Cloudflare Edge.
 - **Physical separation of code and state:** `config.py` resolves `%USERPROFILE%\.gemini-local-mcp\data` when no repo-local `data/` folder exists. All path resolvers reject any target inside `data/`, drive roots, or top-level Windows OS directories.
 - **Gemini App schema compatibility & lean remote payloads:** All 32 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null`/`$defs`/`$ref` unions, and declare explicit `ToolAnnotations`. Remote Streamable HTTP mode also tightens default read/Git/skill response caps and auto-backgrounds `run_command_task` after 15s to prevent Web Chat `1185` timeouts.
+
+## Mitigating Gemini Web `1185` Errors & Confirmation Fatigue
+
+Heavy Gemini Web Chat sessions run into three platform constraints: per-turn tool-call caps, **Error `1185`** (backend session desync/timeout after heavy tool payloads or long-blocking calls), and a web UI quirk where "Always allow" resets back to "Always ask". This repo addresses them on both the server and browser sides:
+
+1. **Collapse multi-step calls on the server:** `workspace_brief` combines `allowed_roots`, `git status`/`log`, top-level tree, and key docs into **1 read-only call** (replacing 4–5 startup calls); `workspace_write_batch` and `workspace_patch_batch` pack up to 12 file writes or SHA-256 chained edits into **1 call**.
+2. **Slim remote payloads (`remote_mode=True`):** Streamable HTTP mode automatically caps `workspace_read` (24 KiB), `workspace_read_batch` (24,000 chars), `git_read` (10,000 chars), and `skill_load` (24,000 chars) so long threads stay light without restricting local Stdio sessions.
+3. **15-second auto-background handoff:** In remote mode, any foreground `run_command_task` still running at 15s detaches cleanly into `run_worker.py` and returns `status: "running"` + `run_id` + partial log tail instead of holding the HTTP request open until Gemini Web throws `1185`.
+4. **Optional Tampermonkey auto-approve helper ([gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js)):**
+   - Runs in Tampermonkey's `@sandbox DOM` (bypassing `gemini.google.com` CSP/Trusted Types; enable **Allow User Scripts** on Tampermonkey in `chrome://extensions`).
+   - Normalizes Gemini's space-separated tool names (e.g. `workspace write batch` -> `workspace_write_batch`) and auto-clicks `Always allow` / `始终允许` only on allowlisted tools while **always leaving `workspace_delete`, `run_command_task`, and `schedule_*` manual**.
+   - Adds two bottom-right toggle pills: **`MCP Auto: ON/OFF`** (safe tool cards) and an optional per-chat **`Auto Yes` / `Auto 是`** pill (off by default, max 5 follow-up clicks per chat, auto-pauses whenever you switch chats, and blocks prompts mentioning delete/push/force/commands).
 
 ## Security Boundaries
 

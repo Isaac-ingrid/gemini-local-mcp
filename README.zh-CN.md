@@ -18,7 +18,7 @@
 
 - **适用场景**：你使用 Windows，希望在 Gemini 网页端或手机端直接看本机代码、用 SHA-256 乐观锁改文件、查 Git、加载本地 `SKILL.md` 模板与脚本或跑测试，同时不想把代码搬上云端 VPS，也不想安装依赖网页 DOM 注入的浏览器扩展。
 - **三端共用**：一套本机服务与 SQLite 任务板，可同时服务 **Gemini App**（Streamable HTTP）、**Antigravity**（Stdio）与 **Gemini CLI**（Stdio）。
-- **非目标**：不面向纯 macOS / Linux 环境（回收站 `SHFileOperationW`、Win32 Job Object 与桌面 Toast 为 Windows 专属实现），也不提供往 `gemini.google.com` 注入审批浮层或跳过官方确认卡片的浏览器扩展。
+- **非目标**：不面向纯 macOS / Linux 环境（回收站 `SHFileOperationW`、Win32 Job Object 与桌面 Toast 为 Windows 专属实现），也不依赖浏览器扩展作为核心桥接（服务端本身零浏览器扩展依赖；仓库仅另附一份可选的 Tampermonkey 安全白名单脚本用于减少重复点击）。
 
 > [!IMPORTANT]
 > **Gemini App 模式说明**：Windows 端接入自定义 Connected Apps（MCP）需在 Gemini 的 **`Chat` 模式**下通过 `@Gemini Task Workspace` 调用；网页版的 **`Task` 模式**运行在 Google 云端隔离沙箱中，不会挂载个人自定义 MCP。
@@ -94,7 +94,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 **完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":32}`，`https://gemini.google.com/devmode` 显示 `32 / 32 tools`，且 `Chat` 中 `workspace_brief` 能一次返回白名单目录、Git 摘要与顶层文件清单。
 
 > [!TIP]
-> 想减少日常只读操作的确认弹窗，可在 Gemini **Connected Apps → Gemini Task Workspace Remote → 查看权限** 中把信任的只读工具（`workspace_roots`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`git_read`、`skill_list`、`skill_load`）设为**始终允许**，高敏工具（`run_command_task`、`workspace_delete`）保留**每次询问**。
+> 想减少日常只读操作的确认弹窗，可在 Gemini **Connected Apps → Gemini Task Workspace Remote → 查看权限** 中把信任的只读工具（`workspace_roots`、`workspace_brief`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`git_read`、`skill_list`、`skill_load`、`spec_status`）设为**始终允许**，高敏工具（`run_command_task`、`workspace_delete`）保留**每次询问**。若遇到网页端权限重置，可参考下方的可选 Tampermonkey 辅助脚本。
 
 ## 工作原理
 
@@ -109,6 +109,18 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 - **零开放入站端口**：`remote_server.py` 仅监听 `127.0.0.1:18865` 并开启 DNS 重绑定防护；`cloudflared` 仅发起纯出站 HTTP/2 加密连接。
 - **源码与私密状态物理隔离**：当仓库根目录下不存在 `data/` 时，`config.py` 自动读取 `%USERPROFILE%\.gemini-local-mcp\data`。所有路径解析都会直接拦截 `data/`、盘符根目录和 Windows 系统目录。
 - **严格适配 Gemini App 与防 `1185` 瘦身**：全部 32 个工具强制 `structured_output=False`、参数零 `anyOf`/`null`/`$defs`/`$ref` 并声明完整 `ToolAnnotations`。远程 Streamable HTTP 模式自动收紧默认读写/Git/Skill 回包体积，并在 `run_command_task` 同步超过 15 秒时自动转后台返回 `run_id`，避免网页端请求超时触发 `1185`。
+
+## 缓解 Gemini 网页端 `1185` 报错与频繁手动确认
+
+在 Gemini 网页端连续多轮调 MCP 时，最常见的三个痛点是单轮工具调用上限、**错误 `1185`**（长对话回包过重或单次调用阻塞过久导致云端会话失步/超时），以及网页端「始终允许」跨会话重置。项目从服务端与浏览器端同步做了 4 层缓解：
+
+1. **服务端把零碎调用合并成高密度调用**：`workspace_brief` 用 **1 次只读调用**替代开局 4–5 次查询（一次拿到 `allowed_roots`、Git 分支/最近提交、顶层目录树与关键文档预览）；`workspace_write_batch` 与 `workspace_patch_batch` 将最多 12 处写入或同文件 SHA-256 连续补丁压成 **1 次调用**。
+2. **远程模式自动回包瘦身（`remote_mode=True`）**：仅对 Streamable HTTP 远程模式收紧单次回包上限（`workspace_read` 24 KiB、`workspace_read_batch` 24,000 字符、`git_read` 10,000 字符、`skill_load` 24,000 字符），放慢长对话膨胀速度，同时不影响本地 Stdio 的完整上限。
+3. **长命令 15 秒自动转后台**：远程模式下 `run_command_task` 同步超过 15 秒会自动无缝移交 `run_worker.py` 在后台继续跑，并立刻返回 `status: "running"`、`run_id` 与实时日志尾部，避免单次 HTTP 请求被拖超时触发 `1185`。
+4. **可选 Tampermonkey 安全白名单脚本（[gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js)）**：
+   - 使用 `@sandbox DOM` 运行在扩展隔离沙箱（绕开 `gemini.google.com` 的 CSP / Trusted Types；需在 `chrome://extensions` 中为 Tampermonkey 开启「允许用户脚本」）。
+   - 自动将 Gemini 卡片里被换成空格的工具名（如 `workspace write batch`）归一化匹配，**只对白名单安全工具自动点击「始终允许 / Always allow」**，`workspace_delete`、`run_command_task`、`schedule_*` 始终保留人工确认。
+   - 右下角提供双悬浮开关（中英文界面自适应）：**`MCP Auto: ON/OFF`** 控制安全工具授权卡；可选的 **`Auto 是` / `Auto Yes`** 控制自动续点末尾追问气泡（默认关闭，按对话独立计次最多 5 次、切对话自动暂停，命中删除/推送/强制覆盖/执行命令关键词时自动拦截）。
 
 ## 安全边界
 
