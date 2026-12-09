@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Local MCP Safe Auto-Approve
 // @namespace    https://github.com/Isaac-ingrid/gemini-local-mcp
-// @version      0.4.0
-// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards on gemini.google.com (English & Chinese UI), with MutationObserver, tab-title status badges for multi-tab supervision, and per-chat safety-gated "Auto Yes / Auto 是" toggle.
+// @version      0.4.2
+// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards (including server-sandboxed run_command_task) on gemini.google.com while keeping workspace_delete and schedule_* manual.
 // @match        https://gemini.google.com/*
 // @noframes
 // @run-at       document-idle
@@ -21,15 +21,12 @@
   const YES_COOLDOWN_MS = 3500;
   const MAX_AUTO_YES_PER_CHAT = 5;
 
-  /* NEVER auto-approve destructive or command-execution tools */
+  /* NEVER auto-approve file deletion or Windows Task Scheduler mutation tools */
   const DENY_TOKENS = [
     'workspace_delete',
     'Delete Workspace File',
     '删除文件',
     '回收站',
-    'run_command_task',
-    'Run Workspace Command',
-    '执行命令',
     'run_cancel',
     'Cancel Background Run',
     'schedule_create',
@@ -60,11 +57,10 @@
     'reset --hard',
     'force',
     'workspace_delete',
-    'run_command_task',
     'schedule_delete',
   ];
 
-  /* Allowlisted safe read-only, batch edit, task board, and spec handoff tools */
+  /* Allowlisted tools (run_command_task is guarded server-side by blocklist, minimal env, and Job Object) */
   const ALLOW_TOKENS = [
     'workspace_roots',
     'List Allowed Directories',
@@ -104,6 +100,8 @@
     'task_update_step',
     'task_update_status',
     'task_archive_artifact',
+    'run_command_task',
+    'Run Workspace Command',
     'run_status',
     'schedule_list',
     'windows_notify',
@@ -197,9 +195,9 @@
   let approvedCount = 0;
   let lastTool = '';
   let lastYesClickAt = 0;
-  let lastYesContext = '';
   let observerTimer = null;
   const lastClickedAt = new WeakMap();
+  const clickedYesChips = new WeakSet();
   const loggedSkips = new WeakSet();
 
   function stripOwnTitlePrefix(rawTitle) {
@@ -414,7 +412,6 @@
           yesCountByChat.set(currentChatKey, 0);
         }
         yesEnabled = true;
-        lastYesContext = '';
       } else {
         yesEnabled = false;
       }
@@ -436,7 +433,6 @@
     const activeChatKey = getCurrentChatKey();
     if (activeChatKey !== currentChatKey) {
       currentChatKey = activeChatKey;
-      lastYesContext = '';
       if (yesEnabled) {
         yesEnabled = false;
         console.info('[MCP Auto] switched chat -> Auto 是 auto-paused (OFF)');
@@ -523,7 +519,7 @@
         if (yesChips.length) {
           const chip = yesChips[yesChips.length - 1];
           const prev = lastClickedAt.get(chip) || 0;
-          if (now - prev >= YES_COOLDOWN_MS) {
+          if (!clickedYesChips.has(chip) && now - prev >= YES_COOLDOWN_MS) {
             const container = findCardContainer(chip);
             const contextText = container ? (container.innerText || '').trim() : '';
             const denyReason = findYesDenyReason(contextText);
@@ -539,21 +535,18 @@
                 );
               }
             } else {
-              const ctxKey = currentChatKey + '|' + contextText.slice(-180);
-              if (ctxKey !== lastYesContext) {
-                lastClickedAt.set(chip, now);
-                lastYesClickAt = now;
-                lastYesContext = ctxKey;
-                pendingManual = false;
-                const used = incChatYesCount();
-                console.info('[MCP Auto] Auto 是 clicking chip (' + used + '/' + MAX_AUTO_YES_PER_CHAT + ')');
-                chip.click();
-                if (used >= MAX_AUTO_YES_PER_CHAT) {
-                  yesEnabled = false;
-                }
-                updateBarUI();
-                return;
+              clickedYesChips.add(chip);
+              lastClickedAt.set(chip, now);
+              lastYesClickAt = now;
+              pendingManual = false;
+              const used = incChatYesCount();
+              console.info('[MCP Auto] Auto 是 clicking chip (' + used + '/' + MAX_AUTO_YES_PER_CHAT + ')');
+              chip.click();
+              if (used >= MAX_AUTO_YES_PER_CHAT) {
+                yesEnabled = false;
               }
+              updateBarUI();
+              return;
             }
           }
         }
@@ -580,7 +573,7 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  console.info('[MCP Auto] v0.4.0 loaded in DOM sandbox (MutationObserver + tab badges)');
+  console.info('[MCP Auto] v0.4.2 loaded in DOM sandbox (MutationObserver + tab badges)');
   startObserver();
   setInterval(scanAndApprove, SCAN_INTERVAL_MS);
 })();

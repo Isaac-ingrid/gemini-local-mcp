@@ -119,7 +119,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 3. **长命令 15 秒自动转后台**：远程模式下 `run_command_task` 同步超过 15 秒会自动无缝移交 `run_worker.py` 在后台继续跑，并立刻返回 `status: "running"`、`run_id` 与实时日志尾部，避免单次 HTTP 请求被拖超时触发 `1185`。
 4. **可选 Tampermonkey 安全白名单脚本（[gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js)）**：
    - 使用 `@sandbox DOM` 运行在扩展隔离沙箱（绕开 `gemini.google.com` 的 CSP / Trusted Types；需在 `chrome://extensions` 中为 Tampermonkey 开启「允许用户脚本」）。
-   - 自动将 Gemini 卡片里被换成空格的工具名（如 `workspace write batch`）归一化匹配，**只对白名单安全工具自动点击「始终允许 / Always allow」**，`workspace_delete`、`run_command_task`、`schedule_*` 始终保留人工确认。
+   - 自动将 Gemini 卡片里被换成空格的工具名（如 `workspace write batch`）归一化匹配，对白名单工具（含受服务端高危命令黑名单、最小环境变量与 Job Object 护栏保护的 `run_command_task`）自动点击「始终允许 / Always allow」，`workspace_delete` 与 `schedule_*` 始终保留人工确认。
    - 右下角提供双悬浮开关（中英文界面自适应）：**`MCP Auto: ON/OFF`** 控制安全工具授权卡；可选的 **`Auto 是` / `Auto Yes`** 控制自动续点末尾追问气泡（默认关闭，按对话独立计次最多 5 次、切对话自动暂停，命中删除/推送/强制覆盖/执行命令关键词时自动拦截）。
 5. **同时开多个对话并行托管（多标签页工作流）**：
    - 把每个并行任务开在**独立的浏览器标签页**（`gemini.google.com/app/...`），不要在同一个标签页里来回切对话。油猴脚本 `v0.4.0` 在每个标签页独立运行 `MutationObserver` 并实时更新标签页标题角标（**`[⏸ 需确认]`** 表示高危工具等你手动点、**`[▶ 2/5]`** 表示正在托管、**`[✓ 5/5]`** 表示额度跑满已暂停），切去干别的事时扫一眼标签栏即可掌握进度。
@@ -169,7 +169,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 - `mcp_server/task_board.py` / `scheduler.py` / `schedule_daemon.py` — SQLite 任务账本、非管理员本地调度守护进程与 Windows Toast
 - `scripts/start-gemini-remote.ps1` / `stop-remote-mcp.ps1` / `run_named_cf_stack.py` — 自动读取 `runtime.json` 的启停与托管脚本
 - [examples/skills/spec-run/SKILL.md](./examples/skills/spec-run/SKILL.md) — 本地 Antigravity 一键 `/spec-run` 施工 Skill 模板
-- [examples/userscripts/gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js) — 可选 Tampermonkey 网页端安全白名单自动确认脚本（`workspace_delete`、`run_command_task` 与 `schedule_*` 始终保留人工确认）
+- [examples/userscripts/gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js) — 可选 Tampermonkey 网页端安全白名单自动确认脚本（`workspace_delete` 与 `schedule_*` 始终保留人工确认）
 - [docs/custom-domain-cloudflare-tunnel.zh-CN.md](./docs/custom-domain-cloudflare-tunnel.zh-CN.md) — 约 ¥7/年（\$1/年）6–8 位数字域名注册与 Cloudflare Named Tunnel 完整配置指南
 - [docs/gemini-bridge-upgrade-plan.md](./docs/gemini-bridge-upgrade-plan.md) — 架构对比与 P0/P1 安全加固记录
 - [docs/web-to-local-spec-handoff.md](./docs/web-to-local-spec-handoff.md) — 网页端 `spec_handoff` 出 Spec、本地 Antigravity `/spec-run` 施工的联动指南
