@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Local MCP Safe Auto-Approve
 // @namespace    https://github.com/Isaac-ingrid/gemini-local-mcp
-// @version      0.3.9
-// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards on gemini.google.com (English & Chinese UI), plus an optional per-chat safety-gated "Auto Yes / Auto 是" toggle (max 5/chat, auto-pauses on chat switch).
+// @version      0.4.0
+// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards on gemini.google.com (English & Chinese UI), with MutationObserver, tab-title status badges for multi-tab supervision, and per-chat safety-gated "Auto Yes / Auto 是" toggle.
 // @match        https://gemini.google.com/*
 // @noframes
 // @run-at       document-idle
@@ -15,7 +15,8 @@
   'use strict';
 
   const STORAGE_KEY_MCP = 'gemini_local_mcp_auto_approve_enabled';
-  const SCAN_INTERVAL_MS = 500;
+  const SCAN_INTERVAL_MS = 800;
+  const OBSERVER_DEBOUNCE_MS = 180;
   const CLICK_COOLDOWN_MS = 2000;
   const YES_COOLDOWN_MS = 3500;
   const MAX_AUTO_YES_PER_CHAT = 5;
@@ -184,18 +185,53 @@
       .toLowerCase()
       .startsWith('zh');
   const AUTO_YES_LABEL = IS_ZH ? 'Auto \u662F' : 'Auto Yes';
+  const BADGE_MANUAL = IS_ZH ? '[\u23F8 \u9700\u786E\u8BA4] ' : '[\u23F8 Action] ';
+  const TITLE_BADGE_MARKERS = ['\u23F8', '\u25B6', '\u2713'];
 
   let mcpEnabled = loadBool(STORAGE_KEY_MCP, true);
   /* Always start Auto 是 as OFF on page load and auto-pause on chat switch */
   let yesEnabled = false;
+  let pendingManual = false;
   let currentChatKey = getCurrentChatKey();
   const yesCountByChat = new Map();
   let approvedCount = 0;
   let lastTool = '';
   let lastYesClickAt = 0;
   let lastYesContext = '';
+  let observerTimer = null;
   const lastClickedAt = new WeakMap();
   const loggedSkips = new WeakSet();
+
+  function stripOwnTitlePrefix(rawTitle) {
+    const t = rawTitle || '';
+    if (t.startsWith('[')) {
+      const closeIdx = t.indexOf('] ');
+      if (closeIdx > 0 && closeIdx <= 18) {
+        const inner = t.slice(1, closeIdx);
+        if (TITLE_BADGE_MARKERS.some((m) => inner.includes(m))) {
+          return t.slice(closeIdx + 2);
+        }
+      }
+    }
+    return t;
+  }
+
+  function updateTabTitle() {
+    const baseTitle = stripOwnTitlePrefix(document.title) || 'Gemini';
+    const chatCount = getChatYesCount();
+    let prefix = '';
+    if (pendingManual) {
+      prefix = BADGE_MANUAL;
+    } else if (yesEnabled) {
+      prefix = '[\u25B6 ' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + '] ';
+    } else if (chatCount >= MAX_AUTO_YES_PER_CHAT) {
+      prefix = '[\u2713 ' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + '] ';
+    }
+    const desired = prefix + baseTitle;
+    if (document.title !== desired) {
+      document.title = desired;
+    }
+  }
 
   function getChatYesCount() {
     return yesCountByChat.get(currentChatKey) || 0;
@@ -301,6 +337,7 @@
     if (bar && typeof bar._render === 'function') {
       bar._render();
     }
+    updateTabTitle();
   }
 
   function mountBar() {
@@ -382,6 +419,7 @@
         yesEnabled = false;
       }
       render();
+      updateTabTitle();
     });
 
     bar.appendChild(mcpBtn);
@@ -407,6 +445,7 @@
     }
 
     const now = Date.now();
+    let sawManualGate = false;
     const candidates = Array.from(document.querySelectorAll('button, [role="button"]')).filter(
       (el) =>
         el.id !== 'gemini-mcp-auto-pill' &&
@@ -437,6 +476,7 @@
         const cardText = container ? (container.innerText || '').trim() : '';
         const result = matchAllowedTool(cardText);
         if (!result.allowed) {
+          sawManualGate = true;
           if (!loggedSkips.has(btn)) {
             loggedSkips.add(btn);
             console.debug(
@@ -452,6 +492,7 @@
         }
 
         lastClickedAt.set(btn, now);
+        pendingManual = false;
         console.info('[MCP Auto] clicking MCP card:', (btn.textContent || '').trim(), 'tool:', result.allowed);
         btn.click();
         approvedCount += 1;
@@ -466,56 +507,80 @@
       if (getChatYesCount() >= MAX_AUTO_YES_PER_CHAT) {
         yesEnabled = false;
         console.info('[MCP Auto] Auto 是 paused after reaching per-chat limit:', MAX_AUTO_YES_PER_CHAT);
+        pendingManual = sawManualGate;
         updateBarUI();
         return;
       }
-      if (now - lastYesClickAt < YES_COOLDOWN_MS) return;
+      if (now - lastYesClickAt >= YES_COOLDOWN_MS) {
+        /* Pick the last visible follow-up chip on screen (closest to bottom of chat) */
+        const yesChips = candidates.filter((btn) => {
+          const lbl = cleanLabel(btn.textContent);
+          if (!YES_CHIP_LABELS.has(lbl)) return false;
+          const container = findCardContainer(btn);
+          return !hasRejectSibling(container);
+        });
 
-      /* Pick the last visible follow-up chip on screen (closest to bottom of chat) */
-      const yesChips = candidates.filter((btn) => {
-        const lbl = cleanLabel(btn.textContent);
-        if (!YES_CHIP_LABELS.has(lbl)) return false;
-        const container = findCardContainer(btn);
-        return !hasRejectSibling(container);
-      });
-
-      if (!yesChips.length) return;
-      const chip = yesChips[yesChips.length - 1];
-      const prev = lastClickedAt.get(chip) || 0;
-      if (now - prev < YES_COOLDOWN_MS) return;
-
-      const container = findCardContainer(chip);
-      const contextText = container ? (container.innerText || '').trim() : '';
-      const denyReason = findYesDenyReason(contextText);
-      if (denyReason) {
-        if (!loggedSkips.has(chip)) {
-          loggedSkips.add(chip);
-          console.info(
-            '[MCP Auto] Auto 是 blocked by safety rule (' +
-              denyReason +
-              '): ' +
-              contextText.slice(0, 140).split(String.fromCharCode(10)).join(' ')
-          );
+        if (yesChips.length) {
+          const chip = yesChips[yesChips.length - 1];
+          const prev = lastClickedAt.get(chip) || 0;
+          if (now - prev >= YES_COOLDOWN_MS) {
+            const container = findCardContainer(chip);
+            const contextText = container ? (container.innerText || '').trim() : '';
+            const denyReason = findYesDenyReason(contextText);
+            if (denyReason) {
+              sawManualGate = true;
+              if (!loggedSkips.has(chip)) {
+                loggedSkips.add(chip);
+                console.info(
+                  '[MCP Auto] Auto 是 blocked by safety rule (' +
+                    denyReason +
+                    '): ' +
+                    contextText.slice(0, 140).split(String.fromCharCode(10)).join(' ')
+                );
+              }
+            } else {
+              const ctxKey = currentChatKey + '|' + contextText.slice(-180);
+              if (ctxKey !== lastYesContext) {
+                lastClickedAt.set(chip, now);
+                lastYesClickAt = now;
+                lastYesContext = ctxKey;
+                pendingManual = false;
+                const used = incChatYesCount();
+                console.info('[MCP Auto] Auto 是 clicking chip (' + used + '/' + MAX_AUTO_YES_PER_CHAT + ')');
+                chip.click();
+                if (used >= MAX_AUTO_YES_PER_CHAT) {
+                  yesEnabled = false;
+                }
+                updateBarUI();
+                return;
+              }
+            }
+          }
         }
-        return;
       }
-
-      const ctxKey = currentChatKey + '|' + contextText.slice(-180);
-      if (ctxKey === lastYesContext) return;
-
-      lastClickedAt.set(chip, now);
-      lastYesClickAt = now;
-      lastYesContext = ctxKey;
-      const used = incChatYesCount();
-      console.info('[MCP Auto] Auto 是 clicking chip (' + used + '/' + MAX_AUTO_YES_PER_CHAT + ')');
-      chip.click();
-      if (used >= MAX_AUTO_YES_PER_CHAT) {
-        yesEnabled = false;
-      }
-      updateBarUI();
     }
+
+    if (pendingManual !== sawManualGate) {
+      pendingManual = sawManualGate;
+    }
+    updateTabTitle();
   }
 
-  console.info('[MCP Auto] v0.3.9 loaded in DOM sandbox');
+  function scheduleScan() {
+    if (observerTimer !== null) return;
+    observerTimer = setTimeout(() => {
+      observerTimer = null;
+      scanAndApprove();
+    }, OBSERVER_DEBOUNCE_MS);
+  }
+
+  function startObserver() {
+    if (!document.body || typeof MutationObserver !== 'function') return;
+    const observer = new MutationObserver(scheduleScan);
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  console.info('[MCP Auto] v0.4.0 loaded in DOM sandbox (MutationObserver + tab badges)');
+  startObserver();
   setInterval(scanAndApprove, SCAN_INTERVAL_MS);
 })();
