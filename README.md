@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), **Antigravity**, and **Gemini CLI** to allowlisted local project folders. Your source code, command execution, SQLite task board, and OAuth 2.1 keys stay on your Windows machine, exposed remotely only through an outbound tunnel or reverse proxy (such as Cloudflare Tunnel or Tailscale Funnel), or used locally over Stdio.
 
-[Quick Start](#quick-start) · [Architecture](#how-it-works) · [Security Boundaries](#security-boundaries) · [Tools (28)](#tool-reference) · [Local Skills](#local-skills-loader) · [Operations](#operations--rollback)
+[Quick Start](#quick-start) · [Architecture](#how-it-works) · [Security Boundaries](#security-boundaries) · [Tools (31)](#tool-reference) · [Local Skills](#local-skills-loader) · [Operations](#operations--rollback)
 
 <p align="center">
   <picture>
@@ -48,7 +48,7 @@ Keep all private state outside the repo and never echo raw tokens or passcodes i
 | **Zero-domain quick trial (Gemini App)** | None (only `cloudflared.exe`) | `scripts/run_cf_stack.py` issues a free `https://<random>.trycloudflare.com/mcp` URL | Trying Gemini App in 2 minutes (URL changes on restart) |
 | **Zero-domain fixed URL (Gemini App, no Cloudflare)** | Free **Tailscale Funnel** (`*.ts.net`), **ngrok**, or your own Nginx/Caddy/frp | Forward HTTPS 443 -> `http://127.0.0.1:18865`, then run `remote_server.py --public-url https://<your-url>` | Fixed HTTPS URL without buying a domain or using Cloudflare |
 | **Permanent custom domain (Gemini App)** | Your domain + free Cloudflare Named Tunnel | `scripts/start-gemini-remote.ps1` reading `%USERPROFILE%\.gemini-local-mcp\runtime.json` | Daily long-term use with a stable URL |
-| **Local Stdio (Antigravity / Gemini CLI / Cursor)** | None (no tunnel, no OAuth) | Point your MCP client to `mcp_server/server.py` | Local desktop agents sharing all 28 tools |
+| **Local Stdio (Antigravity / Gemini CLI / Cursor)** | None (no tunnel, no OAuth) | Point your MCP client to `mcp_server/server.py` | Local desktop agents sharing all 31 tools |
 
 ### Option B: Manual Setup
 
@@ -60,7 +60,7 @@ uv sync
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**Done when:** all 14 tests pass (`test_server.py` and `test_remote_mcp.py`), confirming local OAuth 2.1 + PKCE + Streamable HTTP (with refresh grace window), SHA-256 patching, Windows Recycle Bin deletion, read-only Git guards, `spec_handoff`, and zero `outputSchema`/`anyOf` drift.
+**Done when:** all 17 tests pass (`test_server.py` and `test_remote_mcp.py`), confirming local OAuth 2.1 + PKCE + Streamable HTTP (with refresh grace window), SHA-256 single & batch patching, batch writes, Windows Recycle Bin deletion, secret-file guards & Git output redaction, `spec_handoff` / `spec_status`, and zero `outputSchema`/`anyOf`/`$defs`/`$ref` drift.
 
 #### 2. Separate private state from source code
 
@@ -91,7 +91,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 2. On the local OAuth consent page, approve with the `owner_passcode` generated in `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json`.
 3. Switch to **Chat** mode, type `@Gemini Task Workspace`, and ask it to call `workspace_roots`.
 
-**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http","version":"0.2.1","tool_count":28}`, `https://gemini.google.com/devmode` shows `28 / 28 tools`, and `workspace_roots` returns your allowlisted roots and active Git branch.
+**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":31}`, `https://gemini.google.com/devmode` shows `31 / 31 tools`, and `workspace_roots` returns your allowlisted roots and active Git branch.
 
 > [!TIP]
 > To cut down repetitive confirmation dialogs on read-only operations, open **Connected Apps -> Gemini Task Workspace Remote -> Permissions** in Gemini and mark trusted read-only tools (`workspace_roots`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `git_read`, `skill_list`, `skill_load`) as **Always allow**, while keeping `run_command_task` and `workspace_delete` on **Ask every time**.
@@ -108,15 +108,15 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 
 - **Zero inbound Windows ports:** `remote_server.py` binds strictly to `127.0.0.1:18865` with DNS rebinding protection (`TransportSecuritySettings`); `cloudflared` opens outbound-only HTTP/2 tunnels to Cloudflare Edge.
 - **Physical separation of code and state:** `config.py` resolves `%USERPROFILE%\.gemini-local-mcp\data` when no repo-local `data/` folder exists. All path resolvers reject any target inside `data/`, drive roots, or top-level Windows OS directories.
-- **Gemini App schema compatibility:** All 28 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null` unions in input parameters, and declare explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+- **Gemini App schema compatibility:** All 31 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null`/`$defs`/`$ref` unions in input parameters, and declare explicit `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 
 ## Security Boundaries
 
 | Layer | Concrete Mechanism | Scope / Limit |
 | :--- | :--- | :--- |
 | **OAuth 2.1 + PKCE** | RFC 9728 + RFC 8414 discovery, `S256` PKCE, RFC 9207 `iss`, RFC 7591 DCR restricted to Google redirect hosts | PBKDF2-HMAC-SHA256 passcode (5-attempt 60s lockout), SHA-256 hashed tokens, refresh rotation, instant `revoke-all` |
-| **Allowlisted Roots** | Local read-only `allowed_roots.json` reloaded per call; direct absolute paths or `workspace_set_dir` switching | Blocks `../` escape, symlink traversal, drive roots, Windows OS dirs, and `data/` |
-| **Atomic Patching** | `workspace_read` returns file `sha256`; `workspace_patch` enforces `expected_sha256` + unique match + atomic `os.replace` | Prevents overwriting concurrent local IDE edits or partial writes on crash |
+| **Allowlisted Roots & Secret Guard** | Local read-only `allowed_roots.json` reloaded per call; `path_guards.py` blocks `.env*`, `.pem`, `.key`, `id_rsa*`, `client_secret*.json` (including NTFS ADS) while allowing `.env.example` | Blocks `../` escape, symlink traversal, drive roots, Windows OS dirs, `data/`, and credential read/write/patch/search/delete |
+| **Atomic Patching** | `workspace_read` returns file `sha256`; `workspace_patch` / `workspace_patch_batch` enforce `expected_sha256` + unique match + atomic `os.replace` (chaining same-file hashes in one call) | Prevents overwriting concurrent local IDE edits, partial writes on crash, and unnecessary per-turn tool-call burn |
 | **Two-Step Recycle Bin** | `workspace_delete` requires `mode="preview"` (180s one-time token + stat/SHA-256 bind) then `mode="trash"` | Uses Win32 `SHFileOperationW` (`FOF_ALLOWUNDO \| FOF_WANTNUKEWARNING`) with hardlink rollback; refuses dirs, symlinks, `.git` |
 | **Read-Only Git** | `git_read` runs allowlisted subcommands directly without a shell and `GIT_TERMINAL_PROMPT=0` | Blocks `-c`, `-C`, `--config`, `--git-dir`, `--upload-pack`, `file://`, and extra args on `branches`/`tags`/`remotes`/`stash_list` |
 | **Command Isolation** | Minimal allowlisted env (`SAFE_SUBPROCESS_ENV_KEYS`), PowerShell/CMD blocklist, pure-`ctypes` Win32 Job Object (`KILL_ON_JOB_CLOSE`) | Blocks `iex`, `Invoke-Expression`, `-enc`, `icacls`, `schtasks`, and credential filenames; runs under your Windows user account |
@@ -131,13 +131,13 @@ Agent skills often bundle `references/` guides, `assets/` HTML/SVG templates, an
 
 ## Tool Reference
 
-All 28 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravity / Gemini CLI).
+All 31 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravity / Gemini CLI).
 
 | Group | Count | Tools | Annotations |
 | :--- | ---: | :--- | :--- |
-| **Workspace & Roots** | 9 | `workspace_roots`, `workspace_set_dir`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `workspace_write`, `workspace_patch`, `workspace_search`, `workspace_delete` | Read-only (5) · Non-destructive write (3) · Destructive two-step trash (1) |
+| **Workspace & Roots** | 11 | `workspace_roots`, `workspace_set_dir`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `workspace_write`, `workspace_write_batch`, `workspace_patch`, `workspace_patch_batch`, `workspace_search`, `workspace_delete` | Read-only (5) · Non-destructive write (5) · Destructive two-step trash (1) |
 | **Read-Only Git** | 1 | `git_read` | Read-only |
-| **Local Skills & Spec Handoff** | 3 | `skill_list`, `skill_load`, `spec_handoff` | Read-only (2) · Non-destructive write (1) |
+| **Local Skills & Spec Handoff** | 4 | `skill_list`, `skill_load`, `spec_handoff`, `spec_status` | Read-only (3) · Non-destructive write (1) |
 | **Task Board & Artifacts** | 6 | `task_create`, `task_list`, `task_get`, `task_update_step`, `task_update_status`, `task_archive_artifact` | Read-only (2) · Non-destructive write (4) |
 | **Command Runner** | 3 | `run_command_task`, `run_status`, `run_cancel` | Read-only (1) · Destructive (2) |
 | **Scheduler & Toast** | 6 | `schedule_create`, `schedule_list`, `schedule_delete`, `schedule_run_now`, `schedule_daemon`, `windows_notify` | Read-only (1) · Non-destructive (3) · Destructive (2) |
@@ -145,9 +145,9 @@ All 28 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravi
 <details>
 <summary><strong>Repository structure & key entry points</strong></summary>
 
-- `mcp_server/server.py` — Shared 28-tool registration and Stdio entrypoint
+- `mcp_server/server.py` — Shared 31-tool registration and Stdio entrypoint
 - `mcp_server/remote_server.py` / `remote_auth.py` — Streamable HTTP (`/mcp`), pure ASGI OAuth/trace middleware, OAuth 2.1 + PKCE + DCR (with 180s refresh grace window), and `/consent` UI
-- `mcp_server/workspace_fs.py` / `windows_recycle.py` — Multi-root sandbox, SHA-256 atomic patching, two-step Recycle Bin delete
+- `mcp_server/workspace_fs.py` / `path_guards.py` / `windows_recycle.py` — Multi-root sandbox, credential-file guard, SHA-256 atomic & batch patching, two-step Recycle Bin delete
 - `mcp_server/git_tools.py` / `skills_loader.py` / `spec_handoff.py` — Read-only Git inspection, local `SKILL.md` loader, and `workspace/inbox/LATEST_SPEC.json` handoff writer
 - `mcp_server/command_runner.py` / `run_worker.py` — Minimal-env execution, blocklist, and Win32 Job Object cleanup
 - `mcp_server/task_board.py` / `scheduler.py` / `schedule_daemon.py` — SQLite task ledger, local daemon fallback, Windows Toast notifications

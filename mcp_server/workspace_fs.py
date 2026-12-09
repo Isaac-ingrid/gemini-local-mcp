@@ -17,6 +17,13 @@ from typing import Any, Callable
 
 import windows_recycle
 from config import WorkspaceConfig, get_active_dir, load_allowed_roots, save_active_dir
+from path_guards import (
+    ALLOWED_SECRET_TEMPLATES,
+    PROTECTED_SECRET_EXACT_NAMES,
+    PROTECTED_SECRET_GLOBS,
+    PROTECTED_SECRET_SUFFIXES,
+    is_protected_secret_file,
+)
 
 PROTECTED_ROOT_SUBDIRS = frozenset({"inbox", "tasks", "artifacts", "schedules"})
 MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024
@@ -24,7 +31,11 @@ MAX_READ_FILE_BYTES = 8 * 1024 * 1024
 MAX_READ_RETURN_BYTES = 48 * 1024
 MAX_BATCH_PATHS = 10
 MAX_BATCH_TOTAL_CHARS = 48_000
+MAX_WRITE_BATCH_FILES = 12
+MAX_WRITE_BATCH_TOTAL_BYTES = 512 * 1024
+MAX_PATCH_BATCH_ITEMS = 12
 MAX_PATCH_DIFF_CHARS = 8_000
+MAX_BATCH_PATCH_DIFF_CHARS = 12_000
 MAX_DELETE_FILE_BYTES = 256 * 1024 * 1024
 DELETE_TOKEN_TTL_SEC = 180
 
@@ -262,6 +273,14 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _assert_not_protected_secret(cfg: WorkspaceConfig, target: Path, raw_hint: str = "") -> None:
+    if is_protected_secret_file(target) or (raw_hint and is_protected_secret_file(raw_hint)):
+        label = to_relative_posix(cfg, target)
+        raise PermissionError(
+            f"Access denied: protected credential or private-key file '{label}'."
+        )
+
+
 def _atomic_write_bytes(
     cfg: WorkspaceConfig,
     target: Path,
@@ -282,6 +301,11 @@ def _atomic_write_bytes(
         raise ValueError("Cannot overwrite an allowlisted root directory as a file.")
     if resolved_target.is_relative_to(cfg.data_dir.resolve()):
         raise PermissionError("Access denied: sensitive data directory is protected.")
+    _assert_not_protected_secret(
+        cfg,
+        resolved_target,
+        raw_hint=str(raw_candidate) if raw_candidate is not None else "",
+    )
     if resolved_target.exists() and resolved_target.is_dir():
         raise IsADirectoryError(f"Target path is a directory: '{to_relative_posix(cfg, resolved_target)}'")
 
@@ -379,6 +403,7 @@ def read_text(
         raise ValueError("max_lines must be between 1 and 2000.")
 
     target = resolve_workspace_path(cfg, path, must_exist=True)
+    _assert_not_protected_secret(cfg, target, raw_hint=path)
     if not target.is_file():
         raise IsADirectoryError(f"Not a file: '{to_relative_posix(cfg, target)}'")
 
@@ -554,6 +579,7 @@ def patch_text(
         raise PermissionError("Refusing to patch through symbolic link or reparse point.")
 
     target = resolve_workspace_path(cfg, path, must_exist=True)
+    _assert_not_protected_secret(cfg, target, raw_hint=path)
     rel = to_relative_posix(cfg, target)
     if not target.is_file():
         raise IsADirectoryError(f"Not a file: '{rel}'")
@@ -650,6 +676,204 @@ def patch_text(
     }
 
 
+def write_text_batch(
+    cfg: WorkspaceConfig,
+    files: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Validate and atomically write up to 12 UTF-8 text files in one call."""
+    if not isinstance(files, list) or not files:
+        raise ValueError("files must be a non-empty list of file objects.")
+    if len(files) > MAX_WRITE_BATCH_FILES:
+        raise ValueError(f"At most {MAX_WRITE_BATCH_FILES} files are allowed per batch.")
+
+    allowed = load_allowed_roots(cfg)
+    allowed_roots_set = set(allowed.values())
+    seen_targets: set[Path] = set()
+    validated: list[tuple[str, str, str]] = []
+    total_bytes = 0
+
+    for idx, item in enumerate(files):
+        if not isinstance(item, dict):
+            raise ValueError(f"files[{idx}] must be an object with 'path' and 'content'.")
+
+        raw_path = item.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError(f"files[{idx}].path must be a non-empty string.")
+        cleaned_path = raw_path.strip()
+
+        content = item.get("content")
+        if not isinstance(content, str):
+            raise ValueError(f"files[{idx}].content must be a string.")
+
+        mode = item.get("mode", "overwrite")
+        if not isinstance(mode, str) or mode not in ("overwrite", "append"):
+            raise ValueError(f"files[{idx}].mode must be 'overwrite' or 'append'.")
+
+        total_bytes += len(content.encode("utf-8"))
+        if total_bytes > MAX_WRITE_BATCH_TOTAL_BYTES:
+            raise ValueError(
+                f"Batch total content exceeds {MAX_WRITE_BATCH_TOTAL_BYTES} bytes."
+            )
+
+        raw_candidate = _raw_candidate_path(cfg, cleaned_path)
+        if os.path.lexists(raw_candidate) and windows_recycle.is_symlink_or_reparse_point(raw_candidate):
+            raise PermissionError(
+                f"Refusing to write through symbolic link or reparse point: '{cleaned_path}'."
+            )
+
+        target = resolve_workspace_path(cfg, cleaned_path, must_exist=False)
+        _assert_not_protected_secret(cfg, target, raw_hint=cleaned_path)
+        if target in allowed_roots_set:
+            raise ValueError("Cannot overwrite an allowlisted root directory as a file.")
+        if target.exists() and target.is_dir():
+            raise IsADirectoryError(
+                f"Target path is a directory: '{to_relative_posix(cfg, target)}'"
+            )
+        if target in seen_targets:
+            raise ValueError(
+                f"Duplicate target path in batch: '{to_relative_posix(cfg, target)}'."
+            )
+        seen_targets.add(target)
+        validated.append((cleaned_path, content, mode))
+
+    results: list[dict[str, Any]] = []
+    for cleaned_path, content, mode in validated:
+        results.append(write_text(cfg, cleaned_path, content, mode=mode))
+
+    return {
+        "count": len(results),
+        "succeeded": len(results),
+        "failed": 0,
+        "total_bytes_written": sum(r["size_bytes"] for r in results),
+        "files": results,
+    }
+
+
+def _parse_batch_start_line(raw_value: Any, idx: int) -> int:
+    """Parse an optional start_line field from a batch patch item."""
+    if raw_value is None or raw_value == "":
+        return 0
+    if isinstance(raw_value, bool):
+        raise ValueError(f"patches[{idx}].start_line must be an integer >= 0.")
+    if isinstance(raw_value, int):
+        parsed = raw_value
+    elif isinstance(raw_value, str) and raw_value.strip().isdigit():
+        parsed = int(raw_value.strip())
+    else:
+        raise ValueError(f"patches[{idx}].start_line must be an integer >= 0.")
+    if parsed < 0:
+        raise ValueError(f"patches[{idx}].start_line must be >= 0.")
+    return parsed
+
+
+def patch_text_batch(
+    cfg: WorkspaceConfig,
+    patches: list[dict[str, Any]],
+    *,
+    stop_on_error: bool = False,
+) -> dict[str, Any]:
+    """Apply up to 12 SHA-256 optimistic-locked patches in one call.
+
+    Multiple patches targeting the same file in one batch may reuse the initial
+    SHA-256 obtained before the batch; once the first patch succeeds, subsequent
+    patches for that file automatically chain onto the newly written SHA-256.
+    """
+    if not isinstance(patches, list) or not patches:
+        raise ValueError("patches must be a non-empty list of patch objects.")
+    if len(patches) > MAX_PATCH_BATCH_ITEMS:
+        raise ValueError(f"At most {MAX_PATCH_BATCH_ITEMS} patches are allowed per batch.")
+
+    results: list[dict[str, Any]] = []
+    initial_sha_by_target: dict[Path, str] = {}
+    latest_sha_by_target: dict[Path, str] = {}
+    remaining_diff_chars = MAX_BATCH_PATCH_DIFF_CHARS
+    diff_truncated_by_total_limit = False
+
+    for idx, item in enumerate(patches):
+        raw_path_label = ""
+        try:
+            if not isinstance(item, dict):
+                raise ValueError(
+                    f"patches[{idx}] must be an object with 'path', 'expected_sha256', 'old_text', and 'new_text'."
+                )
+
+            raw_path = item.get("path")
+            if isinstance(raw_path, str):
+                raw_path_label = raw_path.strip()
+            if not isinstance(raw_path, str) or not raw_path_label:
+                raise ValueError(f"patches[{idx}].path must be a non-empty string.")
+
+            expected_sha256 = item.get("expected_sha256")
+            if not isinstance(expected_sha256, str) or not expected_sha256.strip():
+                raise ValueError(f"patches[{idx}].expected_sha256 must be a non-empty string.")
+
+            old_text = item.get("old_text")
+            if not isinstance(old_text, str) or not old_text:
+                raise ValueError(f"patches[{idx}].old_text must be a non-empty string.")
+
+            new_text = item.get("new_text")
+            if not isinstance(new_text, str):
+                raise ValueError(f"patches[{idx}].new_text must be a string.")
+
+            start_line = _parse_batch_start_line(item.get("start_line", 0), idx)
+
+            target = resolve_workspace_path(cfg, raw_path_label, must_exist=True)
+            effective_sha = expected_sha256.strip()
+            if (
+                target in initial_sha_by_target
+                and effective_sha.lower() == initial_sha_by_target[target].lower()
+            ):
+                effective_sha = latest_sha_by_target[target]
+
+            res = patch_text(
+                cfg,
+                raw_path_label,
+                effective_sha,
+                old_text,
+                new_text,
+                start_line=start_line,
+            )
+
+            if target not in initial_sha_by_target:
+                initial_sha_by_target[target] = res["old_sha256"]
+            latest_sha_by_target[target] = res["new_sha256"]
+
+            diff_text = res["diff"]
+            if len(diff_text) > remaining_diff_chars:
+                if remaining_diff_chars > 0:
+                    res["diff"] = diff_text[:remaining_diff_chars] + "\n... [batch diff truncated]"
+                else:
+                    res["diff"] = "... [batch diff truncated]"
+                remaining_diff_chars = 0
+                diff_truncated_by_total_limit = True
+            else:
+                remaining_diff_chars -= len(diff_text)
+
+            results.append({"index": idx, "ok": True, **res})
+        except Exception as exc:
+            results.append(
+                {
+                    "index": idx,
+                    "path": raw_path_label,
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+            if stop_on_error:
+                break
+
+    succeeded = sum(1 for r in results if r.get("ok"))
+    return {
+        "count": len(results),
+        "requested": len(patches),
+        "succeeded": succeeded,
+        "failed": len(results) - succeeded,
+        "stopped_early": bool(stop_on_error and len(results) < len(patches)),
+        "diff_truncated_by_total_limit": diff_truncated_by_total_limit,
+        "results": results,
+    }
+
+
 def search_text(
     cfg: WorkspaceConfig,
     query: str,
@@ -668,6 +892,8 @@ def search_text(
     allowed = load_allowed_roots(cfg)
     data_resolved = cfg.data_dir.resolve()
     search_root = resolve_workspace_path(cfg, path, must_exist=True)
+    if search_root.is_file():
+        _assert_not_protected_secret(cfg, search_root, raw_hint=path)
     owner = _find_owning_root(search_root, allowed)
     owning_root = owner[1] if owner else cfg.workspace_root.resolve()
     needle = query if case_sensitive else query.lower()
@@ -683,6 +909,7 @@ def search_text(
                 not resolved_item.is_relative_to(owning_root)
                 or resolved_item.is_relative_to(data_resolved)
                 or not resolved_item.is_file()
+                or is_protected_secret_file(resolved_item)
             ):
                 continue
             if not fnmatch.fnmatch(resolved_item.name, glob_pattern):
@@ -757,6 +984,7 @@ def delete_entry(
 
     allowed = load_allowed_roots(cfg)
     target = resolve_workspace_path(cfg, path, must_exist=True)
+    _assert_not_protected_secret(cfg, target, raw_hint=path)
     rel = to_relative_posix(cfg, target)
 
     if target in set(allowed.values()):

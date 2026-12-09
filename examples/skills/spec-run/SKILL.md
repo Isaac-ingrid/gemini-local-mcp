@@ -41,5 +41,9 @@ Execute the latest handoff spec produced in Gemini App (Web) through `spec_hando
    - Never run `git commit`, `git push`, or destructive Git commands without explicit user approval.
 
 6. **Close out cleanly**
-   - Once `Verification` passes, update `LATEST_SPEC.json` `"status": "done"` and `"updated_at"` (UTC ISO-8601).
+   - Once `Verification` passes, update `LATEST_SPEC.json` with:
+     - `"status": "done"`
+     - `"updated_at"` and `"completed_at"` (UTC ISO-8601)
+     - `"changed_files"` (array of modified/created repo-relative paths)
+     - `"verification_summary"` (concise pass/fail summary of the verification commands)
    - Report concisely: spec executed, files changed, exact verification commands and outputs, and ask whether the user wants to run `/otto-code-review` or `/otto-git`.

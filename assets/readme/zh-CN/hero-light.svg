@@ -17,7 +17,7 @@
 
     <line x1="52" y1="240" x2="540" y2="240" stroke="#E6E7EC" stroke-width="1"/>
 
-    <text x="52" y="276" font-size="19" font-weight="600" fill="#131620">28 个受控工具 · 0 入站端口 · 纯出站隧道</text>
+    <text x="52" y="276" font-size="19" font-weight="600" fill="#131620">31 个受控工具 · 0 入站端口 · 纯出站隧道</text>
     <text x="52" y="308" font-size="18" fill="#676F82">仅监听 127.0.0.1:18865，经 Cloudflare Named Tunnel 接入</text>
     <text x="52" y="336" font-size="18" fill="#676F82">一套服务端同时支持 Gemini App · Antigravity · Gemini CLI</text>
   </g>
@@ -44,6 +44,6 @@
     <text x="648" y="300" font-size="17" fill="#676F82">按需读取模板与脚本；最小 Env + Win32 Job Object 清理</text>
 
     <line x1="612" y1="318" x2="1128" y2="318" stroke="#E6E7EC" stroke-width="1"/>
-    <text x="612" y="346" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#383E4C">pytest 14 项全绿 · 零 outputSchema · 零 anyOf 严格兼容</text>
+    <text x="612" y="346" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#383E4C">pytest 17 项全绿 · 零 outputSchema · 零 anyOf 严格兼容</text>
   </g>
 </svg>

@@ -1,6 +1,6 @@
 [project]
 name = "gemini-task-workspace-mcp"
-version = "0.2.1"
+version = "0.3.0"
 description = "Windows local Task Mode MCP server providing sandboxed workspace files, persistent task board, controlled command execution, and Windows scheduler/notification tools."
 requires-python = ">=3.11"
 dependencies = [

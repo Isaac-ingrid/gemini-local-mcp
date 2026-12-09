@@ -662,13 +662,16 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                     "workspace_read",
                     "workspace_read_batch",
                     "workspace_write",
+                    "workspace_write_batch",
                     "workspace_patch",
+                    "workspace_patch_batch",
                     "workspace_search",
                     "workspace_delete",
                     "git_read",
                     "skill_list",
                     "skill_load",
                     "spec_handoff",
+                    "spec_status",
                     "task_create",
                     "task_list",
                     "task_get",
@@ -787,3 +790,280 @@ def test_spec_handoff_writes_to_inbox_even_after_set_dir(tmp_path: Path) -> None
             content="# Nope",
             notify=False,
         )
+
+
+def test_workspace_write_batch_and_patch_batch(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+
+    # 1. Atomic multi-file write_text_batch
+    written = workspace_fs.write_text_batch(
+        cfg,
+        files=[
+            {"path": "inbox/b1.txt", "content": "alpha\nbeta\ngamma\n"},
+            {"path": "inbox/b2.txt", "content": "one\ntwo\n"},
+        ],
+    )
+    assert written["count"] == 2
+    assert written["succeeded"] == 2
+    assert written["failed"] == 0
+    assert (cfg.workspace_root / "inbox" / "b1.txt").read_text(encoding="utf-8") == "alpha\nbeta\ngamma\n"
+    assert (cfg.workspace_root / "inbox" / "b2.txt").read_text(encoding="utf-8") == "one\ntwo\n"
+
+    # 2. Upfront validation rejects the entire batch with zero partial writes
+    with pytest.raises(PermissionError):
+        workspace_fs.write_text_batch(
+            cfg,
+            files=[
+                {"path": "inbox/should_not_exist.txt", "content": "nope"},
+                {"path": "../escaped.txt", "content": "bad"},
+            ],
+        )
+    assert not (cfg.workspace_root / "inbox" / "should_not_exist.txt").exists()
+
+    with pytest.raises(ValueError, match="Duplicate target path"):
+        workspace_fs.write_text_batch(
+            cfg,
+            files=[
+                {"path": "inbox/dup.txt", "content": "a"},
+                {"path": "inbox/./dup.txt", "content": "b"},
+            ],
+        )
+    assert not (cfg.workspace_root / "inbox" / "dup.txt").exists()
+
+    # 3. patch_text_batch: chained two-patch edit on b1.txt reusing initial sha256 + edit on b2.txt
+    b1_sha = written["files"][0]["sha256"]
+    b2_sha = written["files"][1]["sha256"]
+    patched = workspace_fs.patch_text_batch(
+        cfg,
+        patches=[
+            {
+                "path": "inbox/b1.txt",
+                "expected_sha256": b1_sha,
+                "old_text": "alpha",
+                "new_text": "ALPHA",
+            },
+            {
+                "path": "inbox/b1.txt",
+                "expected_sha256": b1_sha,  # intentionally reuses initial sha256
+                "old_text": "gamma",
+                "new_text": "GAMMA",
+            },
+            {
+                "path": "inbox/b2.txt",
+                "expected_sha256": b2_sha,
+                "old_text": "two",
+                "new_text": "TWO",
+                "start_line": 2,
+            },
+        ],
+    )
+    assert patched["succeeded"] == 3
+    assert patched["failed"] == 0
+    assert patched["stopped_early"] is False
+    assert (cfg.workspace_root / "inbox" / "b1.txt").read_text(encoding="utf-8") == "ALPHA\nbeta\nGAMMA\n"
+    assert (cfg.workspace_root / "inbox" / "b2.txt").read_text(encoding="utf-8") == "one\nTWO\n"
+
+    # 4. Partial error isolation (stop_on_error=False) vs fail-fast (stop_on_error=True)
+    b2_new_sha = patched["results"][2]["new_sha256"]
+    partial = workspace_fs.patch_text_batch(
+        cfg,
+        patches=[
+            {
+                "path": "inbox/b1.txt",
+                "expected_sha256": "0" * 64,
+                "old_text": "ALPHA",
+                "new_text": "FAIL",
+            },
+            {
+                "path": "inbox/b2.txt",
+                "expected_sha256": b2_new_sha,
+                "old_text": "one",
+                "new_text": "ONE",
+            },
+        ],
+        stop_on_error=False,
+    )
+    assert partial["succeeded"] == 1
+    assert partial["failed"] == 1
+    assert partial["results"][0]["ok"] is False
+    assert "SHA-256 mismatch" in partial["results"][0]["error"]
+    assert partial["results"][1]["ok"] is True
+    assert (cfg.workspace_root / "inbox" / "b2.txt").read_text(encoding="utf-8") == "ONE\nTWO\n"
+
+    b2_latest_sha = partial["results"][1]["new_sha256"]
+    stopped = workspace_fs.patch_text_batch(
+        cfg,
+        patches=[
+            {
+                "path": "inbox/b1.txt",
+                "expected_sha256": "0" * 64,
+                "old_text": "ALPHA",
+                "new_text": "FAIL",
+            },
+            {
+                "path": "inbox/b2.txt",
+                "expected_sha256": b2_latest_sha,
+                "old_text": "ONE",
+                "new_text": "SHOULD_NOT_RUN",
+            },
+        ],
+        stop_on_error=True,
+    )
+    assert stopped["succeeded"] == 0
+    assert stopped["failed"] == 1
+    assert stopped["count"] == 1
+    assert stopped["stopped_early"] is True
+    assert (cfg.workspace_root / "inbox" / "b2.txt").read_text(encoding="utf-8") == "ONE\nTWO\n"
+
+
+def test_secret_guard_workspace_and_git_redaction(tmp_path: Path) -> None:
+    import path_guards
+
+    cfg = _make_cfg(tmp_path)
+
+    # 1. Pattern rules including Win32 trailing spaces/dots and NTFS Alternate Data Streams
+    for blocked in (
+        ".env",
+        ".env.local",
+        ".env ",
+        ".env.",
+        ".env::$DATA",
+        "subdir/server.key::$DATA",
+        "certs/tls.pem",
+        "id_rsa",
+        "id_ed25519.pub",
+        "client_secret_oauth.json",
+    ):
+        assert path_guards.is_protected_secret_file(blocked), f"Expected blocked: {blocked}"
+
+    for allowed in (".env.example", ".env.template", ".env.sample", "README.md", "src/env.py"):
+        assert not path_guards.is_protected_secret_file(allowed), f"Expected allowed: {allowed}"
+
+    # 2. Workspace FS full-surface guards (read, read_batch, write, write_batch, patch, search, delete)
+    env_file = cfg.workspace_root / "inbox" / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("API_KEY=TOP_SECRET_VALUE\n", encoding="utf-8")
+    (cfg.workspace_root / "inbox" / ".env.example").write_text("API_KEY=PLACEHOLDER\n", encoding="utf-8")
+
+    with pytest.raises(PermissionError):
+        workspace_fs.read_text(cfg, "inbox/.env")
+    with pytest.raises(PermissionError):
+        workspace_fs.write_text(cfg, "inbox/.env", "OVERWRITE=1")
+    with pytest.raises(PermissionError) as patch_exc:
+        workspace_fs.patch_text(cfg, "inbox/.env", "0" * 64, "TOP_SECRET", "REDACTED")
+    assert "SHA-256 mismatch" not in str(patch_exc.value)  # blocked before reading/hashing
+    with pytest.raises(PermissionError):
+        workspace_fs.delete_entry(cfg, "inbox/.env", mode="preview")
+    with pytest.raises(PermissionError):
+        workspace_fs.search_text(cfg, "TOP_SECRET", path="inbox/.env")
+
+    # write_text_batch must fail upfront with zero partial writes
+    with pytest.raises(PermissionError):
+        workspace_fs.write_text_batch(
+            cfg,
+            files=[
+                {"path": "inbox/atomic_should_not_exist.txt", "content": "clean"},
+                {"path": "inbox/.env", "content": "SECRET=1"},
+            ],
+        )
+    assert not (cfg.workspace_root / "inbox" / "atomic_should_not_exist.txt").exists()
+
+    # read_text_batch reports per-file error for .env while succeeding on .env.example
+    rb = workspace_fs.read_text_batch(cfg, ["inbox/.env", "inbox/.env.example"])
+    assert rb["succeeded"] == 1
+    assert rb["failed"] == 1
+    assert rb["files"][0]["ok"] is False
+    assert rb["files"][1]["ok"] is True
+
+    # Directory search silently skips .env while still matching .env.example
+    sr = workspace_fs.search_text(cfg, "API_KEY", path="inbox")
+    matched_paths = [m["path"] for m in sr["matches"]]
+    assert "inbox/.env.example" in matched_paths
+    assert "inbox/.env" not in matched_paths
+
+    # 3. Git read direct-argument blocking + diff/grep output redaction
+    repo_dir = cfg.workspace_root / "inbox" / "secret_repo"
+    _init_git_repo(repo_dir)
+    (repo_dir / ".env").write_text("DB_PASS=SUPER_SECRET_123\n", encoding="utf-8")
+    (repo_dir / "app.py").write_text("DB_PASS_HINT = 'safe'\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_dir), "add", ".env", "app.py"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "add files"], check=True, capture_output=True)
+    (repo_dir / ".env").write_text("DB_PASS=SUPER_SECRET_456\n", encoding="utf-8")
+    (repo_dir / "app.py").write_text("DB_PASS_HINT = 'safe2'\n", encoding="utf-8")
+
+    for bad_action, bad_args in (
+        ("show", ["HEAD:.env"]),
+        ("blame", [".env"]),
+        ("diff", [".env"]),
+        ("grep", ["-f.env", "DB_PASS"]),
+        ("grep", ["-hn", "DB_PASS"]),
+        ("grep", ["-zh", "DB_PASS"]),
+        ("grep", ["--no-filename", "DB_PASS"]),
+    ):
+        with pytest.raises(PermissionError):
+            git_tools.git_read(cfg, bad_action, repo_path="inbox/secret_repo", args=bad_args)
+
+    diff_res = git_tools.git_read(cfg, "diff", repo_path="inbox/secret_repo")
+    assert diff_res["ok"] is True
+    assert "SUPER_SECRET" not in diff_res["stdout"]
+    assert "[redacted protected secret diff: .env]" in diff_res["stdout"]
+    assert "safe2" in diff_res["stdout"]
+
+    grep_res = git_tools.git_read(cfg, "grep", repo_path="inbox/secret_repo", args=["DB_PASS"])
+    assert grep_res["ok"] is True
+    assert "SUPER_SECRET" not in grep_res["stdout"]
+    assert ".env: [redacted protected secret match]" in grep_res["stdout"]
+    assert "app.py:" in grep_res["stdout"]
+
+
+def test_spec_status_receipt_and_base_commit_guard(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+
+    empty = spec_handoff.read_spec_status(cfg)
+    assert empty["exists"] is False
+    assert empty["status"] == "empty"
+
+    repo_dir = tmp_path / "status_repo"
+    _init_git_repo(repo_dir)
+    (cfg.data_dir / "allowed_roots.json").write_text(
+        json.dumps({"roots": {"status_repo": str(repo_dir)}}),
+        encoding="utf-8",
+    )
+
+    handoff = spec_handoff.write_spec_handoff(
+        cfg,
+        title="Add Spec Status",
+        target_repo=str(repo_dir),
+        content="# Spec: Add Spec Status\n\nVerify receipt reading.",
+        notify=False,
+    )
+    st_ready = spec_handoff.read_spec_status(cfg, include_spec_content=True)
+    assert st_ready["exists"] is True
+    assert st_ready["status"] == "ready"
+    assert st_ready["spec_file_exists"] is True
+    assert "Verify receipt reading." in st_ready["spec_content"]
+    assert st_ready["git"]["repo_accessible"] is True
+    assert st_ready["git"]["head_matches_base"] is True
+
+    # Simulate /spec-run completion receipt + malicious base_commit values
+    pointer_path = cfg.inbox_dir / "LATEST_SPEC.json"
+    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    pointer["status"] = "done"
+    pointer["completed_at"] = "2026-12-09T06:00:00Z"
+    pointer["changed_files"] = ["mcp_server/server.py"]
+    pointer["verification_summary"] = "pytest: 17 passed"
+    pointer["base_commit"] = "--all"
+    pointer_path.write_text(json.dumps(pointer), encoding="utf-8")
+
+    st_done = spec_handoff.read_spec_status(cfg)
+    assert st_done["status"] == "done"
+    assert st_done["changed_files"] == ["mcp_server/server.py"]
+    assert st_done["verification_summary"] == "pytest: 17 passed"
+    assert st_done["git"]["head_matches_base"] is False
+    assert st_done["git"]["commits_since_base"] == []
+
+    # Too-short base_commit ("a") must not false-match HEAD
+    pointer["base_commit"] = handoff["base_commit"][:1]
+    pointer_path.write_text(json.dumps(pointer), encoding="utf-8")
+    st_short = spec_handoff.read_spec_status(cfg)
+    assert st_short["git"]["head_matches_base"] is False

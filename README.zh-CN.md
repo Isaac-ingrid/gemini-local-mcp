@@ -4,7 +4,7 @@
 
 运行在 Windows 本机的 MCP 工作区服务端，让 **Gemini App（网页端 / 手机端）**、**Antigravity** 和 **Gemini CLI** 按白名单访问本地项目目录。代码、命令执行、SQLite 任务账本和 OAuth 2.1 凭据全部留在本机磁盘；远程接入时仅通过纯出站隧道或 HTTPS 反代（如 Cloudflare Named Tunnel、Tailscale Funnel）转发，本地客户端也可直接走 Stdio。
 
-[快速上手](#快速上手) · [工作原理](#工作原理) · [安全边界](#安全边界) · [工具清单（28）](#工具清单) · [本地 Skill 加载](#本地-skill-整包加载) · [运维与回滚](#运维与回滚)
+[快速上手](#快速上手) · [工作原理](#工作原理) · [安全边界](#安全边界) · [工具清单（31）](#工具清单) · [本地 Skill 加载](#本地-skill-整包加载) · [运维与回滚](#运维与回滚)
 
 <p align="center">
   <picture>
@@ -48,7 +48,7 @@
 | **零域名免费试玩（Gemini App）** | 不需要（仅需 `cloudflared.exe`） | 运行 `scripts/run_cf_stack.py` 自动分配免费 `https://<随机>.trycloudflare.com/mcp` | 2 分钟体验 Gemini App（重启后地址会变，需重填一次） |
 | **零域名固定地址（免 Cloudflare）** | 免费 **Tailscale Funnel**（`*.ts.net`）、**ngrok** 或自建 Nginx/Caddy/frp | 把 HTTPS 443 转发到 `http://127.0.0.1:18865`，启动 `remote_server.py --public-url https://<你的地址>` | 不买域名也不用 Cloudflare，同时保留固定地址 |
 | **自有域名长期稳定（Gemini App）** | 自有域名 + 免费 Cloudflare Named Tunnel | 运行 `scripts/start-gemini-remote.ps1`（自动读 `runtime.json`） | 长期日常使用，地址永久不变 |
-| **纯本地 Stdio（Antigravity / Gemini CLI / Cursor）** | 不需要（免隧道、免 OAuth） | 客户端直接指向 `mcp_server/server.py` | 本机桌面 Agent 直接复用全部 28 个工具 |
+| **纯本地 Stdio（Antigravity / Gemini CLI / Cursor）** | 不需要（免隧道、免 OAuth） | 客户端直接指向 `mcp_server/server.py` | 本机桌面 Agent 直接复用全部 31 个工具 |
 
 ### 方式二：手动分步安装
 
@@ -60,7 +60,7 @@ uv sync
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**完成标志（Done when）**：全部 14 项测试通过（`test_server.py` 与 `test_remote_mcp.py`），验证 OAuth 2.1 + PKCE + Streamable HTTP（含令牌刷新宽限期）、SHA-256 补丁、真实 Windows 回收站、只读 Git 拦截、`spec_handoff` 以及全工具零 `outputSchema` / 零 `anyOf`。
+**完成标志（Done when）**：全部 17 项测试通过（`test_server.py` 与 `test_remote_mcp.py`），验证 OAuth 2.1 + PKCE + Streamable HTTP（含令牌刷新宽限期）、SHA-256 单文件与批量补丁、批量原子写入、真实 Windows 回收站、敏感凭据拦截与 Git 输出脱敏、`spec_handoff` / `spec_status` 以及全工具零 `outputSchema` / 零 `anyOf` / 零 `$defs` / 零 `$ref`。
 
 #### 2. 初始化与源码分离的私密状态目录
 
@@ -91,7 +91,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 2. 在弹出的本机 OAuth 授权页输入 `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json` 中自动生成的 `owner_passcode`。
 3. 切回 **`Chat` 模式**，输入 `@Gemini Task Workspace` 并让它调用 `workspace_roots`。
 
-**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.2.1","tool_count":28}`，`https://gemini.google.com/devmode` 显示 `28 / 28 tools`，且 `Chat` 中能正常返回白名单目录与当前 Git 分支摘要。
+**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":31}`，`https://gemini.google.com/devmode` 显示 `31 / 31 tools`，且 `Chat` 中能正常返回白名单目录与当前 Git 分支摘要。
 
 > [!TIP]
 > 想减少日常只读操作的确认弹窗，可在 Gemini **Connected Apps → Gemini Task Workspace Remote → 查看权限** 中把信任的只读工具（`workspace_roots`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`git_read`、`skill_list`、`skill_load`）设为**始终允许**，高敏工具（`run_command_task`、`workspace_delete`）保留**每次询问**。
@@ -108,15 +108,15 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 
 - **零开放入站端口**：`remote_server.py` 仅监听 `127.0.0.1:18865` 并开启 DNS 重绑定防护；`cloudflared` 仅发起纯出站 HTTP/2 加密连接。
 - **源码与私密状态物理隔离**：当仓库根目录下不存在 `data/` 时，`config.py` 自动读取 `%USERPROFILE%\.gemini-local-mcp\data`。所有路径解析都会直接拦截 `data/`、盘符根目录和 Windows 系统目录。
-- **严格适配 Gemini App MCP 协议**：全部 28 个工具强制 `structured_output=False`（不生成 `outputSchema`）、参数零 `anyOf`/`null` 联合类型，并显式声明完整的 `ToolAnnotations`。
+- **严格适配 Gemini App MCP 协议**：全部 31 个工具强制 `structured_output=False`（不生成 `outputSchema`）、参数零 `anyOf`/`null`/`$defs`/`$ref` 嵌套类型，并显式声明完整的 `ToolAnnotations`。
 
 ## 安全边界
 
 | 防护层 | 具体机制 | 限制与边界 |
 | :--- | :--- | :--- |
 | **OAuth 2.1 + PKCE** | RFC 9728 / 8414 发现、`S256` PKCE、RFC 9207 `iss`、RFC 7591 DCR 仅放行 Google 回调域名 | PBKDF2-HMAC-SHA256 口令（5 次错误锁 60 秒）、令牌哈希落盘、刷新轮换与一键 `revoke-all` |
-| **多目录白名单** | 本地只读 `allowed_roots.json` 每次调用实时生效；支持直接传绝对路径或 `workspace_set_dir` 切换 | 拦截 `../` 越界、符号链接逃逸、盘符根目录、系统目录及敏感 `data/` 目录 |
-| **SHA-256 精准补丁** | `workspace_read` 返回整文件 `sha256`；`workspace_patch` 校验 `expected_sha256` + 唯一匹配 + 原子替换 | 防止覆盖本机 IDE 并发修改，也避免写入中断损坏原文件 |
+| **多目录白名单与密钥护栏** | 本地只读 `allowed_roots.json` 实时生效；`path_guards.py` 拦截 `.env*`、`.pem`、`.key`、`id_rsa*`、`client_secret*.json`（含 NTFS ADS），放行 `.env.example` | 拦截 `../` 越界、符号链接逃逸、盘符根目录、系统目录、`data/` 及凭据文件读/写/补丁/搜索/删除 |
+| **SHA-256 精准补丁** | `workspace_read` 返回整文件 `sha256`；`workspace_patch` / `workspace_patch_batch` 校验 `expected_sha256` + 唯一匹配 + 原子替换（同文件连续补丁自动接力哈希） | 防止覆盖本机 IDE 并发修改、避免写入中断损坏原文件，并大幅节省单轮工具调用次数 |
 | **两步回收站删除** | `workspace_delete` 必须先 `mode="preview"`（180 秒一次性令牌 + 文件签名绑定）再 `mode="trash"` | 纯 `ctypes` 调 Win32 `SHFileOperationW`（`FOF_ALLOWUNDO \| FOF_WANTNUKEWARNING`）加硬链接回滚；拒绝目录、符号链接与 `.git` |
 | **只读 Git 查询** | `git_read` 直接以参数列表执行白名单子命令，不经过 Shell 且强制 `GIT_TERMINAL_PROMPT=0` | 拦断 `-c`、`-C`、`--config`、`--git-dir`、`--upload-pack`、`file://`，且 `branches`/`tags`/`remotes`/`stash_list` 禁止附加参数 |
 | **受控命令隔离** | 最小白名单环境变量（`SAFE_SUBPROCESS_ENV_KEYS`）、高危命令拦截、Win32 Job Object（`KILL_ON_JOB_CLOSE`） | 拦截 `iex`、`Invoke-Expression`、`-enc`、`icacls`、`schtasks` 与敏感文件名；命令仍以当前 Windows 用户权限运行 |
@@ -131,13 +131,13 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 
 ## 工具清单
 
-全部 28 个工具在 Streamable HTTP（Gemini App）与 Stdio（Antigravity / Gemini CLI）两端完全共用。
+全部 31 个工具在 Streamable HTTP（Gemini App）与 Stdio（Antigravity / Gemini CLI）两端完全共用。
 
 | 分组 | 数量 | 工具名 | 安全标注 |
 | :--- | ---: | :--- | :--- |
-| **工作区与多目录沙箱** | 9 | `workspace_roots`、`workspace_set_dir`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`workspace_write`、`workspace_patch`、`workspace_search`、`workspace_delete` | 只读（5）· 普通写（3）· 回收站两步删（1） |
+| **工作区与多目录沙箱** | 11 | `workspace_roots`、`workspace_set_dir`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`workspace_write`、`workspace_write_batch`、`workspace_patch`、`workspace_patch_batch`、`workspace_search`、`workspace_delete` | 只读（5）· 普通写（5）· 回收站两步删（1） |
 | **只读 Git 查询** | 1 | `git_read` | 只读 |
-| **本地 Skill 与 Spec 交接** | 3 | `skill_list`、`skill_load`、`spec_handoff` | 只读（2）· 普通写（1） |
+| **本地 Skill 与 Spec 交接** | 4 | `skill_list`、`skill_load`、`spec_handoff`、`spec_status` | 只读（3）· 普通写（1） |
 | **任务板与产物归档** | 6 | `task_create`、`task_list`、`task_get`、`task_update_step`、`task_update_status`、`task_archive_artifact` | 只读（2）· 普通写（4） |
 | **受控命令执行** | 3 | `run_command_task`、`run_status`、`run_cancel` | 只读（1）· 高风险（2） |
 | **定时调度与桌面通知** | 6 | `schedule_create`、`schedule_list`、`schedule_delete`、`schedule_run_now`、`schedule_daemon`、`windows_notify` | 只读（1）· 普通写（3）· 高风险（2） |
@@ -145,9 +145,9 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 <details>
 <summary><strong>核心源码入口与设计文档</strong></summary>
 
-- `mcp_server/server.py` — 28 个工具共享注册与 Stdio 入口
+- `mcp_server/server.py` — 31 个工具共享注册与 Stdio 入口
 - `mcp_server/remote_server.py` / `remote_auth.py` — Streamable HTTP（`/mcp`）、纯 ASGI 追踪/兼容中间件、OAuth 2.1 + PKCE + DCR（含 180 秒刷新宽限期）与 `/consent` 授权页
-- `mcp_server/workspace_fs.py` / `windows_recycle.py` — 多目录沙箱、SHA-256 原子补丁、两步回收站删除
+- `mcp_server/workspace_fs.py` / `path_guards.py` / `windows_recycle.py` — 多目录沙箱、敏感凭据护栏、SHA-256 单文件与批量补丁、两步回收站删除
 - `mcp_server/git_tools.py` / `skills_loader.py` / `spec_handoff.py` — 只读 Git 查询、本地 `SKILL.md` 加载与 `workspace/inbox/LATEST_SPEC.json` 交接落盘
 - `mcp_server/command_runner.py` / `run_worker.py` — 最小环境变量执行器、高危拦截与 Win32 Job Object 清理
 - `mcp_server/task_board.py` / `scheduler.py` / `schedule_daemon.py` — SQLite 任务账本、非管理员本地调度守护进程与 Windows Toast

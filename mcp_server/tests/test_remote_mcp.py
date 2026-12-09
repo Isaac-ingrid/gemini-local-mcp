@@ -99,9 +99,9 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                 "status": "ok",
                 "mode": "remote-streamable-http",
                 "version": mcp_server_mod.SERVER_VERSION,
-                "tool_count": 28,
+                "tool_count": 31,
             }
-            assert health.json()["version"] == "0.2.1"
+            assert health.json()["version"] == "0.3.0"
 
             # 1. Unauthenticated /mcp must reject with 401 + RFC 9728 resource_metadata
             unauth = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
@@ -234,19 +234,22 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
 
                         tools = await session.list_tools()
                         names = {t.name for t in tools.tools}
-                        assert len(tools.tools) == 28
+                        assert len(tools.tools) == 31
                         assert {
                             "workspace_roots",
                             "workspace_set_dir",
                             "workspace_write",
+                            "workspace_write_batch",
                             "workspace_read",
                             "workspace_read_batch",
                             "workspace_patch",
+                            "workspace_patch_batch",
                             "workspace_delete",
                             "git_read",
                             "skill_list",
                             "skill_load",
                             "spec_handoff",
+                            "spec_status",
                             "run_command_task",
                         }.issubset(names)
                         assert "git_exec" not in names
@@ -260,6 +263,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                             "git_read",
                             "skill_list",
                             "skill_load",
+                            "spec_status",
                             "task_list",
                             "task_get",
                             "run_status",
@@ -268,9 +272,10 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                         for tool in tools.tools:
                             dumped = tool.model_dump(by_alias=True, exclude_none=True)
                             assert "outputSchema" not in dumped, f"Unexpected outputSchema on {tool.name}"
-                            assert "anyOf" not in json.dumps(dumped.get("inputSchema", {})), (
-                                f"Unexpected anyOf on {tool.name}"
-                            )
+                            schema_json = json.dumps(dumped.get("inputSchema", {}))
+                            assert "anyOf" not in schema_json, f"Unexpected anyOf on {tool.name}"
+                            assert "$defs" not in schema_json, f"Unexpected $defs on {tool.name}"
+                            assert "$ref" not in schema_json, f"Unexpected $ref on {tool.name}"
                             ann = dumped.get("annotations", {})
                             assert "readOnlyHint" in ann, f"Missing readOnlyHint on {tool.name}"
                             assert "destructiveHint" in ann, f"Missing destructiveHint on {tool.name}"
@@ -279,7 +284,13 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                             if tool.name in read_only_tools:
                                 assert ann["readOnlyHint"] is True, f"{tool.name} must be readOnlyHint=True"
                                 assert ann["destructiveHint"] is False, f"{tool.name} must be destructiveHint=False"
-                            if tool.name in {"workspace_set_dir", "workspace_patch", "spec_handoff"}:
+                            if tool.name in {
+                                "workspace_set_dir",
+                                "workspace_write_batch",
+                                "workspace_patch",
+                                "workspace_patch_batch",
+                                "spec_handoff",
+                            }:
                                 assert ann["destructiveHint"] is False
 
                         roots_res = await session.call_tool("workspace_roots", {})
@@ -310,6 +321,41 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                         patch_data = json.loads(patch_res.content[0].text)
                         assert patch_data["new_sha256"] != read_data["sha256"]
                         assert "+hello-from-gemini-app-patched" in patch_data["diff"]
+
+                        wb_res = await session.call_tool(
+                            "workspace_write_batch",
+                            {
+                                "files": [
+                                    {"path": "inbox/batch_a.txt", "content": "line1\nline2\n"},
+                                    {"path": "inbox/batch_b.txt", "content": "foo\nbar\n"},
+                                ]
+                            },
+                        )
+                        wb_data = json.loads(wb_res.content[0].text)
+                        assert wb_data["succeeded"] == 2
+
+                        pb_res = await session.call_tool(
+                            "workspace_patch_batch",
+                            {
+                                "patches": [
+                                    {
+                                        "path": "inbox/batch_a.txt",
+                                        "expected_sha256": wb_data["files"][0]["sha256"],
+                                        "old_text": "line1",
+                                        "new_text": "LINE1",
+                                    },
+                                    {
+                                        "path": "inbox/batch_a.txt",
+                                        "expected_sha256": wb_data["files"][0]["sha256"],
+                                        "old_text": "line2",
+                                        "new_text": "LINE2",
+                                    },
+                                ]
+                            },
+                        )
+                        pb_data = json.loads(pb_res.content[0].text)
+                        assert pb_data["succeeded"] == 2
+                        assert pb_data["failed"] == 0
 
                         run_res = await session.call_tool(
                             "run_command_task",
@@ -401,7 +447,7 @@ def test_healthz_tool_count_without_scheduler_and_notify(tmp_path: Path) -> None
                 "status": "ok",
                 "mode": "remote-streamable-http",
                 "version": mcp_server_mod.SERVER_VERSION,
-                "tool_count": 22,
+                "tool_count": 25,
             }
 
     asyncio.run(_run())

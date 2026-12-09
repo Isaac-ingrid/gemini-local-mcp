@@ -8,12 +8,18 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from config import WorkspaceConfig
-from workspace_fs import decode_bytes, resolve_workspace_path, to_relative_posix
+from path_guards import is_protected_secret_file
+from workspace_fs import (
+    decode_bytes,
+    resolve_workspace_path,
+    to_relative_posix,
+)
 
 READ_ONLY_ACTIONS = frozenset(
     {
@@ -53,8 +59,183 @@ FORBIDDEN_LONG_FLAGS = frozenset(
         "--ext-diff",
         "--textconv",
         "--gui",
+        "--output",
     }
 )
+
+_DIFF_META_PREFIXES: tuple[str, ...] = (
+    "old mode ",
+    "new mode ",
+    "deleted file mode ",
+    "new file mode ",
+    "copy from ",
+    "copy to ",
+    "rename from ",
+    "rename to ",
+    "similarity index ",
+    "dissimilarity index ",
+    "index ",
+    "--- ",
+    "+++ ",
+    "Binary files ",
+    "GIT binary patch",
+    "literal ",
+    "delta ",
+)
+
+_GREP_FORBIDDEN_FLAGS = frozenset({"-h", "--no-filename", "-z", "--null", "--heading"})
+
+
+def _is_forbidden_grep_flag(arg: str) -> bool:
+    """Return True if *arg* suppresses filenames or uses NUL delimiters in ``git grep``."""
+    lower = arg.lower()
+    if lower in _GREP_FORBIDDEN_FLAGS or any(
+        lower.startswith(flag + "=") for flag in ("--no-filename", "--null", "--heading")
+    ):
+        return True
+    # Catch combined short flags like -hn, -zh, -nh, -zI
+    if arg.startswith("-") and not arg.startswith("--") and len(arg) > 1:
+        cluster = arg[1:]
+        if "h" in cluster or "z" in cluster:
+            return True
+    return False
+
+
+def _arg_references_protected_secret(arg: str) -> bool:
+    """Return True if a Git argument directly targets a protected credential/key path."""
+    candidates: list[str] = []
+    if arg.startswith("-"):
+        if "=" in arg:
+            candidates.append(arg.split("=", 1)[1].strip().strip("'\""))
+        elif not arg.startswith("--") and len(arg) > 2:
+            # Inspect attached short-option payloads such as -f.env or -Osecret.key
+            candidates.append(arg[2:].strip().strip("'\""))
+    else:
+        candidates.append(arg.strip().strip("'\""))
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+        norm = candidate.replace("\\", "/")
+        if is_protected_secret_file(norm):
+            return True
+        if ":" in norm:
+            tail = norm.split(":")[-1]
+            tail = re.sub(r"^\([^)]*\)", "", tail).lstrip("!/^")
+            if tail and is_protected_secret_file(tail):
+                return True
+    return False
+
+
+def _extract_diff_paths(line: str) -> list[str]:
+    if line.startswith("diff --git "):
+        rest = line[len("diff --git ") :]
+        paths: list[str] = []
+        try:
+            tokens = shlex.split(rest, posix=True)
+        except ValueError:
+            tokens = rest.split()
+        for tok in tokens:
+            cleaned = tok.strip("\"")
+            if cleaned.startswith(("a/", "b/")) and len(cleaned) > 2:
+                paths.append(cleaned[2:])
+            else:
+                paths.append(cleaned)
+        m = re.match(r'^"?a/(.+?)"?\s+"?b/(.+?)"?$', rest.strip())
+        if m:
+            paths.extend([m.group(1), m.group(2)])
+        return paths
+    for prefix in ("diff --cc ", "diff --combined "):
+        if line.startswith(prefix):
+            raw_p = line[len(prefix) :].strip().strip("\"")
+            return [raw_p] if raw_p else []
+    return []
+
+
+def _redact_git_diff_blocks(text: str) -> str:
+    if not text:
+        return text
+    out_lines: list[str] = []
+    redacting = False
+    in_binary_patch = False
+
+    for line in text.splitlines():
+        diff_paths = _extract_diff_paths(line)
+        if diff_paths:
+            in_binary_patch = False
+            secret_path = next((p for p in diff_paths if is_protected_secret_file(p)), None)
+            if secret_path is not None:
+                redacting = True
+                out_lines.append(f"[redacted protected secret diff: {secret_path}]")
+            else:
+                redacting = False
+                out_lines.append(line)
+            continue
+
+        if redacting:
+            if line.startswith("GIT binary patch"):
+                in_binary_patch = True
+                continue
+            if in_binary_patch:
+                if (
+                    not line
+                    or re.match(r"^(?:literal|delta)\s+\d+$", line)
+                    or re.match(r"^[A-Za-z][0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]+$", line)
+                ):
+                    continue
+                in_binary_patch = False
+            if line.startswith(_DIFF_META_PREFIXES) or line.startswith(("@@", "+", "-", " ", "\\")):
+                continue
+            if line == "":
+                continue
+            redacting = False
+
+        out_lines.append(line)
+
+    trailing_nl = "\n" if text.endswith("\n") else ""
+    return "\n".join(out_lines) + (trailing_nl if out_lines else "")
+
+
+def _redact_git_grep_lines(text: str, repo_dir: Path) -> str:
+    if not text:
+        return text
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        if not line or line == "--":
+            out_lines.append(line)
+            continue
+        redacted_line: str | None = None
+        if ":" in line:
+            parts = line.split(":")
+            if is_protected_secret_file(parts[0]):
+                redacted_line = f"{parts[0]}: [redacted protected secret match]"
+            elif (
+                len(parts) >= 2
+                and not (repo_dir / parts[0]).is_file()
+                and is_protected_secret_file(parts[1])
+            ):
+                redacted_line = f"{parts[0]}:{parts[1]}: [redacted protected secret match]"
+        if redacted_line is None and "-" in line:
+            dash_parts = line.split("-")
+            for idx in range(1, len(dash_parts)):
+                cand_path = "-".join(dash_parts[:idx])
+                if ":" not in cand_path and is_protected_secret_file(cand_path):
+                    redacted_line = f"{cand_path}: [redacted protected secret match]"
+                    break
+        if redacted_line is None and is_protected_secret_file(line.strip()):
+            redacted_line = f"{line.strip()}: [redacted protected secret match]"
+        out_lines.append(redacted_line if redacted_line is not None else line)
+
+    trailing_nl = "\n" if text.endswith("\n") else ""
+    return "\n".join(out_lines) + (trailing_nl if out_lines else "")
+
+
+def _redact_protected_git_output(act: str, stdout_text: str, repo_dir: Path) -> str:
+    if act in {"diff", "show", "log"}:
+        return _redact_git_diff_blocks(stdout_text)
+    if act == "grep":
+        return _redact_git_grep_lines(stdout_text, repo_dir)
+    return stdout_text
 
 _SAFE_GIT_ENV_KEYS = frozenset(
     {
@@ -94,7 +275,13 @@ def _minimal_git_env() -> dict[str, str]:
     return env
 
 
-def _validate_git_args(cfg: WorkspaceConfig, args: list[str], repo_dir: Path) -> list[str]:
+def _validate_git_args(
+    cfg: WorkspaceConfig,
+    args: list[str],
+    repo_dir: Path,
+    *,
+    action: str = "",
+) -> list[str]:
     cleaned_args: list[str] = []
     data_resolved = cfg.data_dir.resolve()
     data_str_norm = str(data_resolved).replace("\\", "/").lower()
@@ -122,6 +309,14 @@ def _validate_git_args(cfg: WorkspaceConfig, args: list[str], repo_dir: Path) ->
         for forbidden in FORBIDDEN_LONG_FLAGS:
             if lower == forbidden or lower.startswith(forbidden + "="):
                 raise PermissionError(f"Blocked dangerous Git flag: '{arg}'.")
+
+        if action == "grep" and _is_forbidden_grep_flag(arg):
+            raise PermissionError(f"Blocked grep flag that could bypass secret redaction: '{arg}'.")
+
+        if _arg_references_protected_secret(arg):
+            raise PermissionError(
+                f"Blocked Git argument referencing protected credential or private-key file: '{arg}'."
+            )
 
         # Block references to protected data/ directory or sensitive credential files
         arg_norm = arg.replace("\\", "/").lower()
@@ -181,7 +376,7 @@ def git_read(
             )
         git_subcmd = list(FIXED_NO_ARG_ACTIONS[act])
     else:
-        validated = _validate_git_args(cfg, extra_args, repo_dir)
+        validated = _validate_git_args(cfg, extra_args, repo_dir, action=act)
         git_subcmd = [act, *validated]
 
     argv = ["git", "-C", str(repo_dir), *git_subcmd]
@@ -201,6 +396,7 @@ def git_read(
 
     stdout_text, _ = decode_bytes(proc.stdout or b"")
     stderr_text, _ = decode_bytes(proc.stderr or b"")
+    stdout_text = _redact_protected_git_output(act, stdout_text, repo_dir)
 
     truncated = False
     if len(stdout_text) > max_chars:

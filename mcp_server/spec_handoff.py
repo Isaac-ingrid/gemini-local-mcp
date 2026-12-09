@@ -22,6 +22,7 @@ from workspace_fs import (
 
 LATEST_SPEC_FILENAME = "LATEST_SPEC.json"
 MAX_SPEC_BYTES = 256 * 1024
+MAX_SPEC_STATUS_CONTENT_CHARS = 32_000
 
 
 def _slugify(raw: str, fallback_seed: str) -> str:
@@ -152,3 +153,162 @@ def write_spec_handoff(
         "base_commit": effective_commit,
         "notification": notif_res,
     }
+
+
+def _probe_repo_git_snapshot(
+    cfg: WorkspaceConfig,
+    target_repo_str: str,
+    base_commit: str,
+) -> dict[str, Any]:
+    """Read-only probe of target repo HEAD, baseline drift, and working-tree dirty files."""
+    snapshot: dict[str, Any] = {
+        "repo_accessible": False,
+        "current_head": "",
+        "current_branch": "",
+        "head_matches_base": False,
+        "commits_since_base": [],
+        "dirty_files": [],
+        "dirty_count": 0,
+    }
+    if not target_repo_str or not target_repo_str.strip():
+        return snapshot
+
+    try:
+        resolved_repo = resolve_workspace_path(cfg, target_repo_str, must_exist=True)
+        if not resolved_repo.is_dir():
+            return snapshot
+    except Exception as exc:
+        snapshot["probe_error"] = str(exc)
+        return snapshot
+
+    snapshot["repo_accessible"] = True
+    current_head, current_branch = _probe_git_head(cfg, resolved_repo)
+    snapshot["current_head"] = current_head
+    snapshot["current_branch"] = current_branch
+
+    clean_base = (base_commit or "").strip()
+    if clean_base and current_head and re.fullmatch(r"[0-9a-fA-F]{4,40}", clean_base):
+        matches = current_head.lower().startswith(clean_base.lower()) or clean_base.lower().startswith(
+            current_head.lower()
+        )
+        snapshot["head_matches_base"] = matches
+        if not matches:
+            try:
+                log_res = git_tools.git_read(
+                    cfg,
+                    "log",
+                    repo_path=str(resolved_repo),
+                    args=["--oneline", "-n", "20", f"{clean_base}..HEAD"],
+                    timeout_sec=5,
+                )
+                if log_res.get("ok"):
+                    snapshot["commits_since_base"] = [
+                        ln.strip()
+                        for ln in str(log_res.get("stdout", "")).splitlines()
+                        if ln.strip()
+                    ]
+            except Exception:
+                pass
+
+    try:
+        st_res = git_tools.git_read(
+            cfg,
+            "status",
+            repo_path=str(resolved_repo),
+            args=["--porcelain"],
+            timeout_sec=5,
+        )
+        if st_res.get("ok"):
+            dirty = [
+                ln.rstrip()
+                for ln in str(st_res.get("stdout", "")).splitlines()
+                if ln.strip()
+            ]
+            snapshot["dirty_files"] = dirty
+            snapshot["dirty_count"] = len(dirty)
+    except Exception:
+        pass
+
+    return snapshot
+
+
+def read_spec_status(
+    cfg: WorkspaceConfig,
+    *,
+    include_spec_content: bool = False,
+) -> dict[str, Any]:
+    """Read workspace/inbox/LATEST_SPEC.json status, completion receipt, and live Git drift."""
+    inbox_dir = cfg.inbox_dir.resolve()
+    pointer_path = (inbox_dir / LATEST_SPEC_FILENAME).resolve()
+    if not pointer_path.exists():
+        return {
+            "exists": False,
+            "status": "empty",
+            "latest_pointer_path": str(pointer_path),
+        }
+
+    raw_pointer = pointer_path.read_text(encoding="utf-8-sig")
+    try:
+        data = json.loads(raw_pointer)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in {LATEST_SPEC_FILENAME}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{LATEST_SPEC_FILENAME} must contain a JSON object.")
+
+    spec_filename = str(data.get("spec_filename", "") or "").strip()
+    candidate_spec: Path | None = None
+    if spec_filename:
+        cand = (inbox_dir / Path(spec_filename).name).resolve()
+        if cand.is_relative_to(inbox_dir):
+            candidate_spec = cand
+    if candidate_spec is None and data.get("spec_path"):
+        cand = Path(str(data["spec_path"])).resolve()
+        if cand.is_relative_to(inbox_dir):
+            candidate_spec = cand
+
+    spec_file_exists = bool(candidate_spec and candidate_spec.is_file())
+    target_repo_str = str(data.get("target_repo", "") or "")
+    base_commit = str(data.get("base_commit", "") or "")
+    git_snapshot = _probe_repo_git_snapshot(cfg, target_repo_str, base_commit)
+
+    raw_changed = data.get("changed_files")
+    changed_files = (
+        [str(item) for item in raw_changed if str(item).strip()]
+        if isinstance(raw_changed, list)
+        else []
+    )
+
+    result: dict[str, Any] = {
+        "exists": True,
+        "status": str(data.get("status", "unknown") or "unknown"),
+        "title": str(data.get("title", "") or ""),
+        "slug": str(data.get("slug", "") or ""),
+        "spec_filename": spec_filename,
+        "spec_path": str(candidate_spec) if candidate_spec else str(data.get("spec_path", "") or ""),
+        "spec_file_exists": spec_file_exists,
+        "spec_sha256": str(data.get("spec_sha256", "") or ""),
+        "latest_pointer_path": str(pointer_path),
+        "target_repo": target_repo_str,
+        "base_branch": str(data.get("base_branch", "") or ""),
+        "base_commit": base_commit,
+        "created_at": str(data.get("created_at", "") or ""),
+        "updated_at": str(data.get("updated_at", "") or ""),
+        "completed_at": str(data.get("completed_at", "") or ""),
+        "verification_summary": str(data.get("verification_summary", "") or ""),
+        "changed_files": changed_files,
+        "git": git_snapshot,
+    }
+
+    if include_spec_content:
+        if spec_file_exists and candidate_spec is not None:
+            full_text = candidate_spec.read_text(encoding="utf-8-sig")
+            truncated = len(full_text) > MAX_SPEC_STATUS_CONTENT_CHARS
+            result["spec_content"] = (
+                full_text[:MAX_SPEC_STATUS_CONTENT_CHARS] if truncated else full_text
+            )
+            result["spec_content_truncated"] = truncated
+        else:
+            result["spec_content"] = ""
+            result["spec_content_truncated"] = False
+
+    return result

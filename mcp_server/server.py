@@ -27,7 +27,7 @@ import task_board
 import workspace_fs
 from config import WorkspaceConfig, ensure_layout, load_config
 
-SERVER_VERSION = "0.2.1"
+SERVER_VERSION = "0.3.0"
 
 SERVER_DESCRIPTION = (
     "Windows local Task Mode MCP server with sandboxed workspace files, "
@@ -39,17 +39,20 @@ SERVER_DESCRIPTION = (
 SERVER_INSTRUCTIONS = (
     "You are operating inside the Windows Gemini Task Workspace with owner-approved allowlisted directories. "
     "适用场景（中英双语触发）：当用户提到「本地代码 / 本机项目 / 本地仓库 / 工作区文件 / 跑本地测试 / local repo / local project / run local tests」时，直接调用本工作区工具。\n"
-    "Recommended workflow（推荐工作流）：\n"
+    "Recommended workflow & tool-budget discipline（推荐工作流与省调用策略）：\n"
     "1. Call workspace_roots to inspect allowlisted roots, active_dir, and active_context (Git branch/dirty status and top-level docs); "
     "call workspace_set_dir to switch active_dir when needed (or pass an absolute path inside an allowlisted root directly).\n"
-    "2. Use git_read (read-only) for status/diff/log/branches and workspace_read / workspace_read_batch (prefer <= 200 lines per slice to keep context light) to read files with sha256.\n"
-    "3. Prefer workspace_patch (with expected_sha256 from workspace_read) for targeted edits instead of overwriting entire files; "
-    "use workspace_delete in two steps (mode='preview' then mode='trash' with confirmation_token) to move a single file to the Windows Recycle Bin.\n"
-    "4. Use run_command_task to run tests or build scripts; for multi-step goals, track progress with task_create / task_update_step and archive deliverables with task_archive_artifact.\n"
+    "2. Batch file reads whenever inspecting 2+ files: prefer workspace_read_batch (up to 10 files, <= 120-200 lines per slice) and git_read (read-only) for status/diff/log/branches to conserve per-turn tool-call budget and keep context light.\n"
+    "3. Batch file edits whenever modifying or creating 2+ files (or applying multiple edits to the same file): "
+    "prefer workspace_patch_batch (up to 12 SHA-256 optimistic-locked edits in one call; repeated edits to the same file can reuse its initial sha256) "
+    "and workspace_write_batch (up to 12 new/rewritten files in one call, validated upfront) instead of calling workspace_write / workspace_patch one by one. "
+    "For single-file edits, prefer workspace_patch over workspace_write; use workspace_delete in two steps (mode='preview' then mode='trash' with confirmation_token) to move a single file to the Windows Recycle Bin.\n"
+    "4. Chain related verification or build commands into a single run_command_task call instead of issuing multiple small commands. "
+    "Only use task_create / task_update_step / task_archive_artifact when the user explicitly asks to track a multi-session task—skip micro step updates during routine single-turn work.\n"
     "5. For specialized workflows (code review, debugging, TDD implementation, technical docs, prose humanizing, diagramming, Git workflow, README polish), "
     "call skill_list to discover local skills and skill_load(name) to load the full SKILL.md along with absolute paths to references/, assets/ templates, and scripts/; "
-    "read needed templates/references via workspace_read using those absolute paths and run helper scripts via run_command_task while keeping cwd on the target project.\n"
-    "6. Advisory/Spec handoff mode (参谋模式): when the user says 「参谋模式」 or 「spec mode」 to plan a task for local Antigravity, stay strictly read-only (`workspace_list`, `git_read`, sliced reads <= 200 lines), ask up to 5 clarifying questions first (business logic, interface/UX details, edge cases), and once aligned call `spec_handoff` to save the 300-1000 word spec into `workspace/inbox/` + `LATEST_SPEC.json` (never write spec files into the target project repo).\n"
+    "read needed templates/references via workspace_read / workspace_read_batch using those absolute paths and run helper scripts via run_command_task while keeping cwd on the target project.\n"
+    "6. Advisory/Spec handoff mode (参谋模式): when the user says 「参谋模式」 or 「spec mode」 to plan a task for local Antigravity, stay strictly read-only (`workspace_list`, `git_read`, sliced reads <= 200 lines), ask up to 5 clarifying questions first (business logic, interface/UX details, edge cases), and once aligned call `spec_handoff` to save the 300-1000 word spec into `workspace/inbox/` + `LATEST_SPEC.json` (never write spec files into the target project repo). Use `spec_status` to check the latest handoff status, completion receipt, and live Git drift.\n"
     "7. When mentioning local file or directory paths in replies, format full paths clearly with inline backticks (e.g. `D:\\project\\app.py`)."
 )
 
@@ -208,6 +211,30 @@ def register_workspace_capabilities(
         return _ok(workspace_fs.write_text(cfg, path, content, mode=mode))
 
     @_tool(
+        name="workspace_write_batch",
+        title="Write Multiple Workspace Files",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+    )
+    def workspace_write_batch(
+        files: list[dict[str, Any]] = Field(
+            default_factory=list,
+            description=(
+                "List of 1-12 file objects to write atomically. Each object requires "
+                "'path' (str) and 'content' (str), with optional 'mode' ('overwrite' or 'append'). "
+                "All paths and total size (<= 512 KiB) are validated before any file is written."
+            ),
+        ),
+    ) -> dict[str, Any]:
+        """Validate and atomically write up to 12 UTF-8 text files in one call to save per-turn tool calls."""
+        return _ok(workspace_fs.write_text_batch(cfg, files=files))
+
+    @_tool(
         name="workspace_patch",
         title="Patch Workspace File",
         annotations=ToolAnnotations(
@@ -234,6 +261,37 @@ def register_workspace_capabilities(
                 old_text=old_text,
                 new_text=new_text,
                 start_line=start_line,
+            )
+        )
+
+    @_tool(
+        name="workspace_patch_batch",
+        title="Patch Multiple Workspace Files",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+    )
+    def workspace_patch_batch(
+        patches: list[dict[str, Any]] = Field(
+            default_factory=list,
+            description=(
+                "List of 1-12 patch objects. Each object requires 'path' (str), 'expected_sha256' (str), "
+                "'old_text' (str), and 'new_text' (str), with optional 'start_line' (int >= 0). "
+                "Multiple patches on the same file in one batch may reuse its initial sha256."
+            ),
+        ),
+        stop_on_error: bool = False,
+    ) -> dict[str, Any]:
+        """Apply up to 12 SHA-256 optimistic-locked patches in one call, chaining same-file hashes automatically."""
+        return _ok(
+            workspace_fs.patch_text_batch(
+                cfg,
+                patches=patches,
+                stop_on_error=stop_on_error,
             )
         )
 
@@ -395,6 +453,26 @@ def register_workspace_capabilities(
                 base_commit=base_commit,
                 base_branch=base_branch,
                 notify=notify and include_scheduler_and_notify,
+            )
+        )
+
+    @_tool(
+        name="spec_status",
+        title="Read Latest Spec Handoff Status",
+        annotations=ToolAnnotations(
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+    )
+    def spec_status(include_spec_content: bool = False) -> dict[str, Any]:
+        """Read workspace/inbox/LATEST_SPEC.json status, completion receipt (changed_files, verification_summary), and live Git drift."""
+        return _ok(
+            spec_handoff_mod.read_spec_status(
+                cfg,
+                include_spec_content=include_spec_content,
             )
         )
 
