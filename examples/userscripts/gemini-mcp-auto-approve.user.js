@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Local MCP Safe Auto-Approve
 // @namespace    https://github.com/Isaac-ingrid/gemini-local-mcp
-// @version      0.4.3
+// @version      0.4.5
 // @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards (including server-sandboxed run_command_task) on gemini.google.com, with MutationObserver, tab-title status/stall badges, and per-chat "Auto Yes / Auto 是" toggle.
 // @match        https://gemini.google.com/*
 // @noframes
@@ -20,7 +20,7 @@
   const CLICK_COOLDOWN_MS = 2000;
   const YES_COOLDOWN_MS = 3500;
   const STALL_THRESHOLD_MS = 60000;
-  const MAX_AUTO_YES_PER_CHAT = 5;
+  const MAX_AUTO_YES_PER_CHAT = 10;
 
   /* NEVER auto-approve file deletion or Windows Task Scheduler mutation tools */
   const DENY_TOKENS = [
@@ -40,23 +40,24 @@
     'Manage Schedule Daemon',
   ];
 
-  /* Extra safety denylist for the optional "Auto Yes / Auto 是" quick-reply continuation chip */
+  /* Extra safety denylist for the closing question above "Auto Yes / Auto 是" (specific destructive ops only, avoids false positives on code essays mentioning "delete"/"删除") */
   const YES_DENY_TOKENS = [
-    '删除',
+    '删除文件',
+    '删除目录',
+    '移入回收站',
     '回收站',
-    '清空',
+    '清空目录',
     '格式化',
     '强制覆盖',
     '推送到远端',
     '推送到 github',
-    'delete',
+    'delete file',
+    'delete directory',
     'recycle bin',
     'move to trash',
-    'overwrite',
     'rm -rf',
-    'git push',
+    'git push --force',
     'reset --hard',
-    'force',
     'workspace_delete',
     'schedule_delete',
   ];
@@ -556,7 +557,9 @@
           if (!clickedYesChips.has(chip) && now - prev >= YES_COOLDOWN_MS) {
             const container = findCardContainer(chip);
             const contextText = container ? (container.innerText || '').trim() : '';
-            const denyReason = findYesDenyReason(contextText);
+            /* Only inspect the final closing question (~100 chars) right above the chip */
+            const closingQuestion = contextText.slice(-100);
+            const denyReason = findYesDenyReason(closingQuestion);
             if (denyReason) {
               sawManualGate = true;
               if (!loggedSkips.has(chip)) {
@@ -607,7 +610,7 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  console.info('[MCP Auto] v0.4.3 loaded in DOM sandbox (MutationObserver + tab/stall badges)');
+  console.info('[MCP Auto] v0.4.5 loaded in DOM sandbox (MutationObserver + tab/stall badges)');
   startObserver();
   setInterval(scanAndApprove, SCAN_INTERVAL_MS);
 })();
