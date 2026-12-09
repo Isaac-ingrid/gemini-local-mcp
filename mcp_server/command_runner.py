@@ -399,8 +399,9 @@ def start_or_run(
         ]
         bg_flags = creation_flags
         if os.name == "nt":
+            # Never combine DETACHED_PROCESS with CREATE_NO_WINDOW: on Windows 11
+            # with Windows Terminal, that combination pops a visible blank console window.
             bg_flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            bg_flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
         worker_env = build_safe_subprocess_env(
             {
                 "GEMINI_TASK_REPO_ROOT": str(cfg.repo_root),

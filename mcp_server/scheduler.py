@@ -380,8 +380,8 @@ def control_scheduler_daemon(cfg: WorkspaceConfig, action: str = "status") -> di
     daemon_script = Path(__file__).with_name("schedule_daemon.py")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if os.name == "nt":
+        # Avoid combining DETACHED_PROCESS with CREATE_NO_WINDOW (pops blank Windows Terminal).
         flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
     env = os.environ.copy()
     env["GEMINI_TASK_REPO_ROOT"] = str(cfg.repo_root)
     env["GEMINI_TASK_WORKSPACE_ROOT"] = str(cfg.workspace_root)
