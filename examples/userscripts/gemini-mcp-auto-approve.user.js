@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Local MCP Safe Auto-Approve
 // @namespace    https://github.com/Isaac-ingrid/gemini-local-mcp
-// @version      0.4.2
-// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards (including server-sandboxed run_command_task) on gemini.google.com while keeping workspace_delete and schedule_* manual.
+// @version      0.4.3
+// @description  Auto-approve allowlisted gemini-local-mcp tool confirmation cards (including server-sandboxed run_command_task) on gemini.google.com, with MutationObserver, tab-title status/stall badges, and per-chat "Auto Yes / Auto 是" toggle.
 // @match        https://gemini.google.com/*
 // @noframes
 // @run-at       document-idle
@@ -19,6 +19,7 @@
   const OBSERVER_DEBOUNCE_MS = 180;
   const CLICK_COOLDOWN_MS = 2000;
   const YES_COOLDOWN_MS = 3500;
+  const STALL_THRESHOLD_MS = 60000;
   const MAX_AUTO_YES_PER_CHAT = 5;
 
   /* NEVER auto-approve file deletion or Windows Task Scheduler mutation tools */
@@ -184,12 +185,20 @@
       .startsWith('zh');
   const AUTO_YES_LABEL = IS_ZH ? 'Auto \u662F' : 'Auto Yes';
   const BADGE_MANUAL = IS_ZH ? '[\u23F8 \u9700\u786E\u8BA4] ' : '[\u23F8 Action] ';
-  const TITLE_BADGE_MARKERS = ['\u23F8', '\u25B6', '\u2713'];
+  const BADGE_STALLED = IS_ZH ? '[\u26A0 \u5361\u4F4F] ' : '[\u26A0 Stalled] ';
+  const TITLE_BADGE_MARKERS = ['\u23F8', '\u25B6', '\u2713', '\u26A0'];
+  const CONNECTING_CUES = [
+    '\u6B63\u5728\u8FDE\u63A5 gemini task workspace',
+    'connecting to gemini task workspace',
+  ];
 
   let mcpEnabled = loadBool(STORAGE_KEY_MCP, true);
   /* Always start Auto 是 as OFF on page load and auto-pause on chat switch */
   let yesEnabled = false;
   let pendingManual = false;
+  let isStalled = false;
+  let connectingSince = 0;
+  let lastConnectingTextLen = 0;
   let currentChatKey = getCurrentChatKey();
   const yesCountByChat = new Map();
   let approvedCount = 0;
@@ -220,6 +229,8 @@
     let prefix = '';
     if (pendingManual) {
       prefix = BADGE_MANUAL;
+    } else if (isStalled) {
+      prefix = BADGE_STALLED;
     } else if (yesEnabled) {
       prefix = '[\u25B6 ' + chatCount + '/' + MAX_AUTO_YES_PER_CHAT + '] ';
     } else if (chatCount >= MAX_AUTO_YES_PER_CHAT) {
@@ -229,6 +240,25 @@
     if (document.title !== desired) {
       document.title = desired;
     }
+  }
+
+  function detectStall(now) {
+    const bodyText = document.body ? document.body.innerText || '' : '';
+    const tail = bodyText.slice(-1600).toLowerCase();
+    const isConnecting = CONNECTING_CUES.some((cue) => tail.includes(cue));
+    if (!isConnecting) {
+      connectingSince = 0;
+      lastConnectingTextLen = 0;
+      isStalled = false;
+      return;
+    }
+    if (connectingSince === 0 || Math.abs(bodyText.length - lastConnectingTextLen) > 20) {
+      connectingSince = now;
+      lastConnectingTextLen = bodyText.length;
+      isStalled = false;
+      return;
+    }
+    isStalled = now - connectingSince >= STALL_THRESHOLD_MS;
   }
 
   function getChatYesCount() {
@@ -433,6 +463,9 @@
     const activeChatKey = getCurrentChatKey();
     if (activeChatKey !== currentChatKey) {
       currentChatKey = activeChatKey;
+      connectingSince = 0;
+      lastConnectingTextLen = 0;
+      isStalled = false;
       if (yesEnabled) {
         yesEnabled = false;
         console.info('[MCP Auto] switched chat -> Auto 是 auto-paused (OFF)');
@@ -441,6 +474,7 @@
     }
 
     const now = Date.now();
+    detectStall(now);
     let sawManualGate = false;
     const candidates = Array.from(document.querySelectorAll('button, [role="button"]')).filter(
       (el) =>
@@ -573,7 +607,7 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  console.info('[MCP Auto] v0.4.2 loaded in DOM sandbox (MutationObserver + tab badges)');
+  console.info('[MCP Auto] v0.4.3 loaded in DOM sandbox (MutationObserver + tab/stall badges)');
   startObserver();
   setInterval(scanAndApprove, SCAN_INTERVAL_MS);
 })();
