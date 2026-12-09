@@ -47,7 +47,7 @@ Keep all private state outside the repo and never echo raw tokens or passcodes i
 | :--- | :--- | :--- | :--- |
 | **Zero-domain quick trial (Gemini App)** | None (only `cloudflared.exe`) | `scripts/run_cf_stack.py` issues a free `https://<random>.trycloudflare.com/mcp` URL | Trying Gemini App in 2 minutes (URL changes on restart) |
 | **Zero-domain fixed URL (Gemini App, no Cloudflare)** | Free **Tailscale Funnel** (`*.ts.net`), **ngrok**, or your own Nginx/Caddy/frp | Forward HTTPS 443 -> `http://127.0.0.1:18865`, then run `remote_server.py --public-url https://<your-url>` | Fixed HTTPS URL without buying a domain or using Cloudflare |
-| **Permanent custom domain (Gemini App)** | Your domain + free Cloudflare Named Tunnel | `scripts/start-gemini-remote.ps1` reading `%USERPROFILE%\.gemini-local-mcp\runtime.json` | Daily long-term use with a stable URL |
+| **Permanent custom domain (Gemini App)** | Budget 6–8 digit `.xyz` domain (~\$1/yr) + free Cloudflare Named Tunnel | `scripts/start-gemini-remote.ps1` reading `%USERPROFILE%\.gemini-local-mcp\runtime.json` ([step-by-step guide](./docs/custom-domain-cloudflare-tunnel.md)) | Daily long-term use with a stable URL |
 | **Local Stdio (Antigravity / Gemini CLI / Cursor)** | None (no tunnel, no OAuth) | Point your MCP client to `mcp_server/server.py` | Local desktop agents sharing all 32 tools |
 
 ### Option B: Manual Setup
@@ -81,7 +81,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
   ```powershell
   .\mcp_server\.venv\Scripts\python.exe .\scripts\run_cf_stack.py
   ```
-- **Permanent custom domain (Cloudflare Named Tunnel):** copy `examples\runtime.example.json` to `%USERPROFILE%\.gemini-local-mcp\runtime.json`, set `public_url`, save your Cloudflare Tunnel token in `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`, and run:
+- **Permanent custom domain (Cloudflare Named Tunnel, ~\$1/yr numeric `.xyz` domain):** follow the [Custom Domain + Cloudflare Tunnel Guide](./docs/custom-domain-cloudflare-tunnel.md), copy `examples\runtime.example.json` to `%USERPROFILE%\.gemini-local-mcp\runtime.json`, save your Tunnel token in `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`, and run:
   ```powershell
   .\scripts\start-gemini-remote.ps1
   ```
@@ -121,6 +121,10 @@ Heavy Gemini Web Chat sessions run into three platform constraints: per-turn too
    - Runs in Tampermonkey's `@sandbox DOM` (bypassing `gemini.google.com` CSP/Trusted Types; enable **Allow User Scripts** on Tampermonkey in `chrome://extensions`).
    - Normalizes Gemini's space-separated tool names (e.g. `workspace write batch` -> `workspace_write_batch`) and auto-clicks `Always allow` / `始终允许` only on allowlisted tools while **always leaving `workspace_delete`, `run_command_task`, and `schedule_*` manual**.
    - Adds two bottom-right toggle pills: **`MCP Auto: ON/OFF`** (safe tool cards) and an optional per-chat **`Auto Yes` / `Auto 是`** pill (off by default, max 5 follow-up clicks per chat, auto-pauses whenever you switch chats, and blocks prompts mentioning delete/push/force/commands).
+5. **Supervising multiple Gemini sessions in parallel (multi-tab workflow):**
+   - Open each concurrent task in its **own browser tab** (`gemini.google.com/app/...`) rather than switching chats inside one tab. The userscript (`v0.4.0`) attaches a `MutationObserver` per tab and updates each tab's browser title with live status badges (`[⏸ Action]` when a destructive card waits for you, `[▶ 2/5]` while running, `[✓ 5/5]` when a chat's 5-click budget finishes).
+   - Add `gemini.google.com` to Chrome/Edge's **Always keep these sites active / Never put to sleep** list so background tabs stay responsive.
+   - Because `active_dir` is shared across the local MCP server, assign each parallel tab to a **different project folder** and pass **absolute paths** in your prompts (e.g. `D:\project\app-a` and `D:\project\app-b`).
 
 ## Security Boundaries
 
@@ -166,6 +170,7 @@ All 32 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravi
 - `scripts/start-gemini-remote.ps1` / `stop-remote-mcp.ps1` / `run_named_cf_stack.py` — Start/stop supervisor reading `runtime.json`
 - [examples/skills/spec-run/SKILL.md](./examples/skills/spec-run/SKILL.md) — Reusable local Antigravity `/spec-run` skill for one-command spec execution
 - [examples/userscripts/gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js) — Optional Tampermonkey userscript for allowlisted Gemini Web tool confirmations (always keeps `workspace_delete`, `run_command_task`, and `schedule_*` manual)
+- [docs/custom-domain-cloudflare-tunnel.md](./docs/custom-domain-cloudflare-tunnel.md) — Step-by-step setup for a ~\$1/yr 6–8 digit `.xyz` domain + free Cloudflare Named Tunnel
 - [docs/gemini-bridge-upgrade-plan.md](./docs/gemini-bridge-upgrade-plan.md) — Architecture notes and P0/P1 hardening design
 - [docs/web-to-local-spec-handoff.md](./docs/web-to-local-spec-handoff.md) — Plan in Gemini App, call `spec_handoff`, then build in local Antigravity via `/spec-run` (Chinese)
 

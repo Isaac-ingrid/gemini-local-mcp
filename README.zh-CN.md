@@ -47,7 +47,7 @@
 | :--- | :--- | :--- | :--- |
 | **零域名免费试玩（Gemini App）** | 不需要（仅需 `cloudflared.exe`） | 运行 `scripts/run_cf_stack.py` 自动分配免费 `https://<随机>.trycloudflare.com/mcp` | 2 分钟体验 Gemini App（重启后地址会变，需重填一次） |
 | **零域名固定地址（免 Cloudflare）** | 免费 **Tailscale Funnel**（`*.ts.net`）、**ngrok** 或自建 Nginx/Caddy/frp | 把 HTTPS 443 转发到 `http://127.0.0.1:18865`，启动 `remote_server.py --public-url https://<你的地址>` | 不买域名也不用 Cloudflare，同时保留固定地址 |
-| **自有域名长期稳定（Gemini App）** | 自有域名 + 免费 Cloudflare Named Tunnel | 运行 `scripts/start-gemini-remote.ps1`（自动读 `runtime.json`） | 长期日常使用，地址永久不变 |
+| **自有域名长期稳定（Gemini App）** | 6–8 位纯数字 `.xyz` 域名（约 ¥7/年）+ 免费 Cloudflare Named Tunnel | 运行 `scripts/start-gemini-remote.ps1`（详见[域名与 Cloudflare 配置指南](./docs/custom-domain-cloudflare-tunnel.zh-CN.md)） | 长期日常使用，地址永久不变 |
 | **纯本地 Stdio（Antigravity / Gemini CLI / Cursor）** | 不需要（免隧道、免 OAuth） | 客户端直接指向 `mcp_server/server.py` | 本机桌面 Agent 直接复用全部 32 个工具 |
 
 ### 方式二：手动分步安装
@@ -81,7 +81,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
   ```powershell
   .\mcp_server\.venv\Scripts\python.exe .\scripts\run_cf_stack.py
   ```
-- **自有域名长期稳定（Cloudflare Named Tunnel）**：复制 `examples\runtime.example.json` 到 `%USERPROFILE%\.gemini-local-mcp\runtime.json` 填写 `public_url`，将 Tunnel Token 存入 `%USERPROFILE%\.gemini-local-mcp\data\cf_tunnel_token.txt`（支持 Windows 常见的 UTF-8 BOM），然后运行：
+- **自有域名长期稳定（Cloudflare Named Tunnel，约 ¥7/年 6–8 位数字域名）**：完整步骤见[自有域名 + Cloudflare Named Tunnel 指南](./docs/custom-domain-cloudflare-tunnel.zh-CN.md)；配置好 `%USERPROFILE%\.gemini-local-mcp\runtime.json` 与 `data\cf_tunnel_token.txt`（兼容 UTF-8 BOM）后运行：
   ```powershell
   .\scripts\start-gemini-remote.ps1
   ```
@@ -121,6 +121,10 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
    - 使用 `@sandbox DOM` 运行在扩展隔离沙箱（绕开 `gemini.google.com` 的 CSP / Trusted Types；需在 `chrome://extensions` 中为 Tampermonkey 开启「允许用户脚本」）。
    - 自动将 Gemini 卡片里被换成空格的工具名（如 `workspace write batch`）归一化匹配，**只对白名单安全工具自动点击「始终允许 / Always allow」**，`workspace_delete`、`run_command_task`、`schedule_*` 始终保留人工确认。
    - 右下角提供双悬浮开关（中英文界面自适应）：**`MCP Auto: ON/OFF`** 控制安全工具授权卡；可选的 **`Auto 是` / `Auto Yes`** 控制自动续点末尾追问气泡（默认关闭，按对话独立计次最多 5 次、切对话自动暂停，命中删除/推送/强制覆盖/执行命令关键词时自动拦截）。
+5. **同时开多个对话并行托管（多标签页工作流）**：
+   - 把每个并行任务开在**独立的浏览器标签页**（`gemini.google.com/app/...`），不要在同一个标签页里来回切对话。油猴脚本 `v0.4.0` 在每个标签页独立运行 `MutationObserver` 并实时更新标签页标题角标（**`[⏸ 需确认]`** 表示高危工具等你手动点、**`[▶ 2/5]`** 表示正在托管、**`[✓ 5/5]`** 表示额度跑满已暂停），切去干别的事时扫一眼标签栏即可掌握进度。
+   - 在 Chrome（`设置 → 性能 → 始终让这些网站保持活动状态`）或 Edge（`永不使这些网站进入睡眠状态`）中添加 `gemini.google.com`，防止后台标签页被浏览器休眠。
+   - 由于 `active_dir` 是本机 MCP 全局共享状态，多开时请让不同标签页分别操作**不同的项目目录**，并在提示词中直接写**绝对路径**（如 `D:\project\app-a` 与 `D:\project\app-b`），避免互串工作目录。
 
 ## 安全边界
 
@@ -166,6 +170,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 - `scripts/start-gemini-remote.ps1` / `stop-remote-mcp.ps1` / `run_named_cf_stack.py` — 自动读取 `runtime.json` 的启停与托管脚本
 - [examples/skills/spec-run/SKILL.md](./examples/skills/spec-run/SKILL.md) — 本地 Antigravity 一键 `/spec-run` 施工 Skill 模板
 - [examples/userscripts/gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js) — 可选 Tampermonkey 网页端安全白名单自动确认脚本（`workspace_delete`、`run_command_task` 与 `schedule_*` 始终保留人工确认）
+- [docs/custom-domain-cloudflare-tunnel.zh-CN.md](./docs/custom-domain-cloudflare-tunnel.zh-CN.md) — 约 ¥7/年（\$1/年）6–8 位数字域名注册与 Cloudflare Named Tunnel 完整配置指南
 - [docs/gemini-bridge-upgrade-plan.md](./docs/gemini-bridge-upgrade-plan.md) — 架构对比与 P0/P1 安全加固记录
 - [docs/web-to-local-spec-handoff.md](./docs/web-to-local-spec-handoff.md) — 网页端 `spec_handoff` 出 Spec、本地 Antigravity `/spec-run` 施工的联动指南
 
