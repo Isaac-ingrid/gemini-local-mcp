@@ -335,8 +335,16 @@ def start_or_run(
     task_id: str | None = None,
     background: bool = False,
     timeout_sec: int = 60,
+    auto_background_sec: int = 0,
 ) -> dict[str, Any]:
-    """Run a command inside the workspace either synchronously or in the background."""
+    """Run a command inside the workspace either synchronously or in the background.
+
+    When ``background=False`` and ``auto_background_sec > 0`` (used in remote
+    Streamable HTTP mode to avoid client HTTP timeouts / Gemini 1185), the
+    command runs via ``run_worker.py`` and waits up to ``auto_background_sec``
+    seconds; if it finishes in time, the completed result is returned inline,
+    otherwise it detaches cleanly as a running background task with ``run_id``.
+    """
     validate_command(command, shell)
     init_db(cfg)
 
@@ -372,7 +380,8 @@ def start_or_run(
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-    if background:
+    use_worker = background or (auto_background_sec > 0)
+    if use_worker:
         worker_script = Path(__file__).with_name("run_worker.py")
         worker_cmd = [
             sys.executable,
@@ -411,16 +420,43 @@ def start_or_run(
         )
         with connect_db(cfg.db_path) as conn:
             conn.execute("UPDATE runs SET pid = ? WHERE id = ?", (worker_proc.pid, run_id))
-        return {
-            "run_id": run_id,
-            "task_id": task_id,
-            "status": "running",
-            "background": True,
-            "pid": worker_proc.pid,
-            "cwd": rel_cwd,
-            "log_path": rel_log,
-            "started_at": started_at,
-        }
+
+        if background:
+            return {
+                "run_id": run_id,
+                "task_id": task_id,
+                "status": "running",
+                "background": True,
+                "pid": worker_proc.pid,
+                "cwd": rel_cwd,
+                "log_path": rel_log,
+                "started_at": started_at,
+            }
+
+        try:
+            worker_proc.wait(timeout=max(1, auto_background_sec))
+            completed = get_run_status(cfg, run_id)
+            completed["background"] = False
+            completed["auto_backgrounded"] = False
+            return completed
+        except subprocess.TimeoutExpired:
+            partial_tail = _read_log_tail(log_path, tail_lines=40, max_chars=4000)
+            return {
+                "run_id": run_id,
+                "task_id": task_id,
+                "status": "running",
+                "background": True,
+                "auto_backgrounded": True,
+                "pid": worker_proc.pid,
+                "cwd": rel_cwd,
+                "log_path": rel_log,
+                "started_at": started_at,
+                "output_tail": partial_tail,
+                "hint": (
+                    f"Command exceeded {auto_background_sec}s remote sync limit and continues "
+                    "in the background to prevent client timeout; call run_status(run_id) to inspect progress."
+                ),
+            }
 
     effective_timeout = max(1, min(timeout_sec, 300))
     status = "completed"

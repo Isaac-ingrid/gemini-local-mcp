@@ -24,6 +24,7 @@ import scheduler
 import skills_loader
 import spec_handoff as spec_handoff_mod
 import task_board
+import workspace_brief as workspace_brief_mod
 import workspace_fs
 from config import WorkspaceConfig, ensure_layout, load_config
 
@@ -40,7 +41,7 @@ SERVER_INSTRUCTIONS = (
     "You are operating inside the Windows Gemini Task Workspace with owner-approved allowlisted directories. "
     "适用场景（中英双语触发）：当用户提到「本地代码 / 本机项目 / 本地仓库 / 工作区文件 / 跑本地测试 / local repo / local project / run local tests」时，直接调用本工作区工具。\n"
     "Recommended workflow & tool-budget discipline（推荐工作流与省调用策略）：\n"
-    "1. Call workspace_roots to inspect allowlisted roots, active_dir, and active_context (Git branch/dirty status and top-level docs); "
+    "1. Start with workspace_brief(path) to inspect allowed_roots, active_dir, Git branch/dirty status/recent commits, top-level tree, and key docs in ONE call (instead of calling workspace_roots + workspace_list + git_read separately); "
     "call workspace_set_dir to switch active_dir when needed (or pass an absolute path inside an allowlisted root directly).\n"
     "2. Batch file reads whenever inspecting 2+ files: prefer workspace_read_batch (up to 10 files, <= 120-200 lines per slice) and git_read (read-only) for status/diff/log/branches to conserve per-turn tool-call budget and keep context light.\n"
     "3. Batch file edits whenever modifying or creating 2+ files (or applying multiple edits to the same file): "
@@ -62,8 +63,15 @@ def register_workspace_capabilities(
     cfg: WorkspaceConfig,
     *,
     include_scheduler_and_notify: bool = True,
+    remote_mode: bool = False,
 ) -> MCPServer:
     """Register workspace file, Git read, task board, command runner, and optional scheduler tools."""
+
+    remote_read_return_bytes = 24 * 1024 if remote_mode else workspace_fs.MAX_READ_RETURN_BYTES
+    remote_batch_total_chars = 24_000 if remote_mode else workspace_fs.MAX_BATCH_TOTAL_CHARS
+    remote_git_max_chars = 10_000 if remote_mode else 32_000
+    remote_skill_max_chars = 24_000 if remote_mode else 48_000
+    remote_auto_bg_sec = 15 if remote_mode else 0
 
     def _ok(data: dict[str, Any]) -> dict[str, Any]:
         return data
@@ -109,6 +117,34 @@ def register_workspace_capabilities(
     def workspace_roots() -> dict[str, Any]:
         """List all owner-allowlisted root directories, current active_dir, and active_context."""
         return _ok(workspace_fs.list_allowed_roots_info(cfg))
+
+    @_tool(
+        name="workspace_brief",
+        title="Inspect Project Snapshot",
+        annotations=ToolAnnotations(
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+    )
+    def workspace_brief(
+        path: str = ".",
+        max_entries: int = 60,
+        include_key_files: bool = True,
+        max_key_file_lines: int = 40,
+    ) -> dict[str, Any]:
+        """Return a compact one-call project overview (allowed_roots, Git status/recent commits, top-level tree, and key docs) to save tool calls and context."""
+        return _ok(
+            workspace_brief_mod.build_workspace_brief(
+                cfg,
+                path=path,
+                max_entries=max_entries,
+                include_key_files=include_key_files,
+                max_key_file_lines=max_key_file_lines,
+            )
+        )
 
     @_tool(
         name="workspace_set_dir",
@@ -164,7 +200,13 @@ def register_workspace_capabilities(
     ) -> dict[str, Any]:
         """Read a text file slice and its SHA-256 digest from the active directory or an absolute path inside any allowlisted root."""
         return _ok(
-            workspace_fs.read_text(cfg, path, start_line=start_line, max_lines=max_lines)
+            workspace_fs.read_text(
+                cfg,
+                path,
+                start_line=start_line,
+                max_lines=max_lines,
+                max_return_bytes=remote_read_return_bytes,
+            )
         )
 
     @_tool(
@@ -188,6 +230,7 @@ def register_workspace_capabilities(
                 cfg,
                 paths=paths,
                 max_lines_per_file=max_lines_per_file,
+                max_total_chars=remote_batch_total_chars,
             )
         )
 
@@ -376,7 +419,7 @@ def register_workspace_capabilities(
                 action=action,
                 repo_path=repo_path,
                 args=args,
-                max_chars=max_chars,
+                max_chars=min(max_chars, remote_git_max_chars),
                 timeout_sec=timeout_sec,
             )
         )
@@ -418,7 +461,7 @@ def register_workspace_capabilities(
                 cfg,
                 name=name,
                 include_file_list=include_file_list,
-                max_chars=max_chars,
+                max_chars=min(max_chars, remote_skill_max_chars),
             )
         )
 
@@ -645,6 +688,7 @@ def register_workspace_capabilities(
                 task_id=task_id or None,
                 background=background,
                 timeout_sec=timeout_sec,
+                auto_background_sec=remote_auto_bg_sec,
             )
         )
 

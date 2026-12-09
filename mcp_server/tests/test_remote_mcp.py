@@ -99,7 +99,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                 "status": "ok",
                 "mode": "remote-streamable-http",
                 "version": mcp_server_mod.SERVER_VERSION,
-                "tool_count": 31,
+                "tool_count": 32,
             }
             assert health.json()["version"] == "0.3.0"
 
@@ -234,9 +234,10 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
 
                         tools = await session.list_tools()
                         names = {t.name for t in tools.tools}
-                        assert len(tools.tools) == 31
+                        assert len(tools.tools) == 32
                         assert {
                             "workspace_roots",
+                            "workspace_brief",
                             "workspace_set_dir",
                             "workspace_write",
                             "workspace_write_batch",
@@ -256,6 +257,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
 
                         read_only_tools = {
                             "workspace_roots",
+                            "workspace_brief",
                             "workspace_list",
                             "workspace_read",
                             "workspace_read_batch",
@@ -296,6 +298,11 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                         roots_res = await session.call_tool("workspace_roots", {})
                         roots_data = json.loads(roots_res.content[0].text)
                         assert "active_context" in roots_data
+
+                        brief_res = await session.call_tool("workspace_brief", {"path": "."})
+                        brief_data = json.loads(brief_res.content[0].text)
+                        assert "allowed_roots" in brief_data
+                        assert "entries" in brief_data
 
                         await session.call_tool(
                             "workspace_write",
@@ -447,7 +454,7 @@ def test_healthz_tool_count_without_scheduler_and_notify(tmp_path: Path) -> None
                 "status": "ok",
                 "mode": "remote-streamable-http",
                 "version": mcp_server_mod.SERVER_VERSION,
-                "tool_count": 25,
+                "tool_count": 26,
             }
 
     asyncio.run(_run())

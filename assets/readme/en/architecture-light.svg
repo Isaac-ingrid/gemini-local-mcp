@@ -41,7 +41,7 @@
     <text x="438" y="262" font-size="18" fill="#383E4C">Owner Passcode consent + CSRF</text>
 
     <line x1="438" y1="284" x2="746" y2="284" stroke="#E6E7EC" stroke-width="1"/>
-    <text x="438" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#131620">31 Tools · 4 Guard Layers</text>
+    <text x="438" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#131620">32 Tools · 4 Guard Layers</text>
     <text x="438" y="344" font-size="17" fill="#676F82">Allowlist FS · SHA-256 Patch · Trash</text>
     <text x="438" y="372" font-size="17" fill="#676F82">Read-only Git · Job Object · Skills</text>
   </g>

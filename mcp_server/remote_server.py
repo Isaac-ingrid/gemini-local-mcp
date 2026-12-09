@@ -424,6 +424,7 @@ def build_remote_app(
         mcp,
         cfg,
         include_scheduler_and_notify=include_scheduler_and_notify,
+        remote_mode=True,
     )
 
     oauth_metadata = build_metadata(

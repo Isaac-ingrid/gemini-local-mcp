@@ -657,6 +657,7 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                 tool_names = {t.name for t in tools_res.tools}
                 assert {
                     "workspace_roots",
+                    "workspace_brief",
                     "workspace_set_dir",
                     "workspace_list",
                     "workspace_read",
@@ -1067,3 +1068,62 @@ def test_spec_status_receipt_and_base_commit_guard(tmp_path: Path) -> None:
     pointer_path.write_text(json.dumps(pointer), encoding="utf-8")
     st_short = spec_handoff.read_spec_status(cfg)
     assert st_short["git"]["head_matches_base"] is False
+
+
+def test_workspace_brief_and_auto_background_command(tmp_path: Path) -> None:
+    import workspace_brief
+
+    cfg = _make_cfg(tmp_path)
+    repo_dir = cfg.workspace_root / "inbox" / "brief_repo"
+    _init_git_repo(repo_dir)
+    (repo_dir / "AGENTS.md").write_text("# Agents\nFollow rules.\n", encoding="utf-8")
+    (repo_dir / ".env").write_text("SECRET=HIDDEN\n", encoding="utf-8")
+    (repo_dir / "__pycache__").mkdir()
+    (repo_dir / "__pycache__" / "x.pyc").write_bytes(b"\x00")
+
+    brief = workspace_brief.build_workspace_brief(cfg, path="inbox/brief_repo")
+    assert brief["git"]["is_git_repo"] is True
+    assert brief["git"]["branch"] != ""
+    assert len(brief["git"]["recent_commits"]) >= 1
+    entry_names = {e["name"] for e in brief["entries"]}
+    assert "README.md" in entry_names
+    assert "__pycache__" not in entry_names
+    assert ".git" not in entry_names
+    key_names = {k["name"] for k in brief["key_files"]}
+    assert {"AGENTS.md", "README.md"}.issubset(key_names)
+    assert ".env" not in key_names
+
+    # Fast command completes inline even with auto_background_sec=3
+    fast = command_runner.start_or_run(
+        cfg,
+        command="print('fast-sync-ok')",
+        shell="python",
+        auto_background_sec=3,
+        timeout_sec=15,
+    )
+    assert fast["status"] == "completed"
+    assert fast["background"] is False
+    assert fast["auto_backgrounded"] is False
+    assert "fast-sync-ok" in fast["output_tail"]
+
+    # Slow command detaches cleanly after auto_background_sec=1 instead of timing out HTTP
+    slow = command_runner.start_or_run(
+        cfg,
+        command="import time; time.sleep(2.0); print('slow-bg-ok')",
+        shell="python",
+        auto_background_sec=1,
+        timeout_sec=15,
+    )
+    assert slow["status"] == "running"
+    assert slow["background"] is True
+    assert slow["auto_backgrounded"] is True
+
+    deadline = time.time() + 10.0
+    final_state: dict[str, Any] = slow
+    while time.time() < deadline:
+        final_state = command_runner.get_run_status(cfg, slow["run_id"])
+        if final_state["status"] != "running":
+            break
+        time.sleep(0.2)
+    assert final_state["status"] == "completed"
+    assert "slow-bg-ok" in final_state["output_tail"]

@@ -41,7 +41,7 @@
     <text x="438" y="262" font-size="18" fill="#383E4C">本机管理员口令授权页 + CSRF</text>
 
     <line x1="438" y1="284" x2="746" y2="284" stroke="#E6E7EC" stroke-width="1"/>
-    <text x="438" y="314" font-size="18" font-weight="700" fill="#131620">31 个工具 · 四层纵深护栏</text>
+    <text x="438" y="314" font-size="18" font-weight="700" fill="#131620">32 个工具 · 四层纵深护栏</text>
     <text x="438" y="344" font-size="17" fill="#676F82">白名单沙箱 · SHA-256 补丁 · 回收站</text>
     <text x="438" y="372" font-size="17" fill="#676F82">只读 Git · Job Object · 本地 Skill</text>
   </g>

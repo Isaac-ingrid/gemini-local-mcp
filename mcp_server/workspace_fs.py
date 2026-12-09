@@ -395,6 +395,7 @@ def read_text(
     *,
     start_line: int = 1,
     max_lines: int = 200,
+    max_return_bytes: int = MAX_READ_RETURN_BYTES,
 ) -> dict[str, Any]:
     """Read a slice of a text file inside an allowlisted root, returning its SHA-256."""
     if start_line < 1:
@@ -434,10 +435,10 @@ def read_text(
     for idx, line in enumerate(sliced):
         sep_bytes = 1 if idx > 0 else 0
         line_bytes = len(line.encode("utf-8"))
-        if used_bytes + sep_bytes + line_bytes > MAX_READ_RETURN_BYTES:
+        if used_bytes + sep_bytes + line_bytes > max_return_bytes:
             if not kept_lines:
                 # Single line exceeds budget: trim safely at UTF-8 char boundary.
-                budget = MAX_READ_RETURN_BYTES
+                budget = max(256, max_return_bytes)
                 trimmed = line.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
                 kept_lines.append(trimmed)
             truncated = True
@@ -465,6 +466,7 @@ def read_text_batch(
     paths: list[str],
     *,
     max_lines_per_file: int = 120,
+    max_total_chars: int = MAX_BATCH_TOTAL_CHARS,
 ) -> dict[str, Any]:
     """Read up to 10 text files in one call under a unified character cap."""
     if not paths:
@@ -487,7 +489,7 @@ def read_text_batch(
         raise ValueError(f"At most {MAX_BATCH_PATHS} unique paths are allowed per batch.")
 
     results: list[dict[str, Any]] = []
-    remaining_chars = MAX_BATCH_TOTAL_CHARS
+    remaining_chars = max(1000, max_total_chars)
     truncated_by_total_limit = False
 
     for p in unique_paths:

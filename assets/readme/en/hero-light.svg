@@ -17,7 +17,7 @@
 
     <line x1="52" y1="238" x2="540" y2="238" stroke="#E6E7EC" stroke-width="1"/>
 
-    <text x="52" y="274" font-size="19" font-weight="600" fill="#131620">31 tools · 0 inbound ports · 100% local disk</text>
+    <text x="52" y="274" font-size="19" font-weight="600" fill="#131620">32 tools · 0 inbound ports · 100% local disk</text>
     <text x="52" y="306" font-size="18" fill="#676F82">Loopback 127.0.0.1:18865 behind Cloudflare Named Tunnel</text>
     <text x="52" y="334" font-size="18" fill="#676F82">Gemini App (Streamable HTTP) · Antigravity · Gemini CLI</text>
   </g>
@@ -44,6 +44,6 @@
     <text x="648" y="294" font-size="17" fill="#676F82">Two-step Recycle Bin · minimal-env Win32 process tree</text>
 
     <line x1="612" y1="316" x2="1128" y2="316" stroke="#E6E7EC" stroke-width="1"/>
-    <text x="612" y="344" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#383E4C">pytest: 17 passed · 0 outputSchema · 0 anyOf</text>
+    <text x="612" y="344" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#383E4C">pytest: 18 passed · 0 outputSchema · 0 anyOf</text>
   </g>
 </svg>
