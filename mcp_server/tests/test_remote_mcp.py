@@ -99,7 +99,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                 "status": "ok",
                 "mode": "remote-streamable-http",
                 "version": mcp_server_mod.SERVER_VERSION,
-                "tool_count": 32,
+                "tool_count": 35,
             }
             assert health.json()["version"] == "0.3.0"
 
@@ -234,16 +234,19 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
 
                         tools = await session.list_tools()
                         names = {t.name for t in tools.tools}
-                        assert len(tools.tools) == 32
+                        assert len(tools.tools) == 35
                         assert {
                             "workspace_roots",
                             "workspace_brief",
+                            "workspace_code_pack",
                             "workspace_set_dir",
                             "workspace_write",
                             "workspace_write_batch",
                             "workspace_read",
                             "workspace_read_batch",
                             "workspace_patch",
+                            "workspace_patch_preview",
+                            "workspace_patch_commit",
                             "workspace_patch_batch",
                             "workspace_delete",
                             "git_read",
@@ -258,6 +261,7 @@ def test_remote_oauth21_pkce_dcr_and_streamable_http_e2e(tmp_path: Path) -> None
                         read_only_tools = {
                             "workspace_roots",
                             "workspace_brief",
+                            "workspace_code_pack",
                             "workspace_list",
                             "workspace_read",
                             "workspace_read_batch",
@@ -454,7 +458,7 @@ def test_healthz_tool_count_without_scheduler_and_notify(tmp_path: Path) -> None
                 "status": "ok",
                 "mode": "remote-streamable-http",
                 "version": mcp_server_mod.SERVER_VERSION,
-                "tool_count": 26,
+                "tool_count": 29,
             }
 
     asyncio.run(_run())

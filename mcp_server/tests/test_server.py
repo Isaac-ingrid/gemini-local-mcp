@@ -658,6 +658,7 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                 assert {
                     "workspace_roots",
                     "workspace_brief",
+                    "workspace_code_pack",
                     "workspace_set_dir",
                     "workspace_list",
                     "workspace_read",
@@ -665,6 +666,8 @@ def test_mcp_stdio_protocol_e2e(tmp_path: Path) -> None:
                     "workspace_write",
                     "workspace_write_batch",
                     "workspace_patch",
+                    "workspace_patch_preview",
+                    "workspace_patch_commit",
                     "workspace_patch_batch",
                     "workspace_search",
                     "workspace_delete",
