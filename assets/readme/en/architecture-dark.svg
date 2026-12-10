@@ -41,7 +41,7 @@
     <text x="438" y="262" font-size="18" fill="#C3CAD8">Owner Passcode consent + CSRF</text>
 
     <line x1="438" y1="284" x2="746" y2="284" stroke="#242C3B" stroke-width="1"/>
-    <text x="438" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#F0F2F7">32 Tools · 4 Guard Layers</text>
+    <text x="438" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#F0F2F7">35 Tools · 7 Guard Layers</text>
     <text x="438" y="344" font-size="17" fill="#8590A6">Allowlist FS · SHA-256 Patch · Trash</text>
     <text x="438" y="372" font-size="17" fill="#8590A6">Read-only Git · Job Object · Skills</text>
   </g>
@@ -62,7 +62,7 @@
     <text x="884" y="150" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#8BA8DE" data-theme-role="accent-text">ALLOWLISTED ROOTS</text>
     <text x="884" y="180" font-size="19" font-weight="700" fill="#F0F2F7">Code &amp; Skill Folders</text>
     <text x="884" y="210" font-size="17" fill="#C3CAD8">Default workspace + projects</text>
-    <text x="884" y="236" font-size="17" fill="#8590A6">D:\project · D:\agent (live)</text>
+    <text x="884" y="236" font-size="17" fill="#8590A6">Live reload · no restart needed</text>
 
     <rect x="860" y="282" width="292" height="130" rx="14" fill="#1D2432" stroke="#262E3D" stroke-width="1.5"/>
     <text x="884" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#F0F2F7">ISOLATED STATE (DENIED)</text>
