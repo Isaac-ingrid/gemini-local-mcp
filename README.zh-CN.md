@@ -4,7 +4,7 @@
 
 运行在 Windows 本机的 MCP 工作区服务端，让 **Gemini App（网页端 / 手机端）**、**Antigravity** 和 **Gemini CLI** 按白名单访问本地项目目录。代码、命令执行、SQLite 任务账本和 OAuth 2.1 凭据全部留在本机磁盘；远程接入时仅通过纯出站隧道或 HTTPS 反代（如 Cloudflare Named Tunnel、Tailscale Funnel）转发，本地客户端也可直接走 Stdio。
 
-[快速上手](#快速上手) · [工作原理](#工作原理) · [安全边界](#安全边界) · [工具清单（32）](#工具清单) · [本地 Skill 加载](#本地-skill-整包加载) · [运维与回滚](#运维与回滚)
+[快速上手](#快速上手) · [工作原理](#工作原理) · [安全边界](#安全边界) · [工具清单（35）](#工具清单) · [本地 Skill 加载](#本地-skill-整包加载) · [运维与回滚](#运维与回滚)
 
 <p align="center">
   <picture>
@@ -48,7 +48,7 @@
 | **零域名免费试玩（Gemini App）** | 不需要（仅需 `cloudflared.exe`） | 运行 `scripts/run_cf_stack.py` 自动分配免费 `https://<随机>.trycloudflare.com/mcp` | 2 分钟体验 Gemini App（重启后地址会变，需重填一次） |
 | **零域名固定地址（免 Cloudflare）** | 免费 **Tailscale Funnel**（`*.ts.net`）、**ngrok** 或自建 Nginx/Caddy/frp | 把 HTTPS 443 转发到 `http://127.0.0.1:18865`，启动 `remote_server.py --public-url https://<你的地址>` | 不买域名也不用 Cloudflare，同时保留固定地址 |
 | **自有域名长期稳定（Gemini App）** | 6–8 位纯数字 `.xyz` 域名（约 ¥7/年）+ 免费 Cloudflare Named Tunnel | 运行 `scripts/start-gemini-remote.ps1`（详见[域名与 Cloudflare 配置指南](./docs/custom-domain-cloudflare-tunnel.zh-CN.md)） | 长期日常使用，地址永久不变 |
-| **纯本地 Stdio（Antigravity / Gemini CLI / Cursor）** | 不需要（免隧道、免 OAuth） | 客户端直接指向 `mcp_server/server.py` | 本机桌面 Agent 直接复用全部 32 个工具 |
+| **纯本地 Stdio（Antigravity / Gemini CLI / Cursor）** | 不需要（免隧道、免 OAuth） | 客户端直接指向 `mcp_server/server.py` | 本机桌面 Agent 直接复用全部 35 个工具 |
 
 ### 方式二：手动分步安装
 
@@ -92,7 +92,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 3. 切回 **`Chat` 模式**，输入 `@Gemini Task Workspace` 并让它调用 `workspace_roots`。
 4. **（可选推荐）配置专属 Gemini Gem 提示词**：在 Gemini 网页端新建一个 Gem（如 `windows-本地工作区助手`），将 [examples/prompts/gemini-gem-assistant.zh-CN.md](./examples/prompts/gemini-gem-assistant.zh-CN.md) 中的指令粘贴进去并按需调整目录清单。该提示词固化了 `workspace_brief` 开局、绝对路径优先、SHA-256 批量补丁与 `[ALL_DONE]` 完工即停协议，与服务端 `SERVER_INSTRUCTIONS` 及油猴脚本 `v0.5.0` 联动，可有效防止预设任务做完后继续触发额外修改或串改其他项目。
 
-**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":32}`，`https://gemini.google.com/devmode` 显示 `32 / 32 tools`，且 `Chat` 中 `workspace_brief` 能一次返回白名单目录、Git 摘要与顶层文件清单。
+**完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":35}`，`https://gemini.google.com/devmode` 显示 `35 / 35 tools`，且 `Chat` 中 `workspace_brief` 能一次返回白名单目录、Git 摘要与顶层文件清单。
 
 > [!TIP]
 > 想减少日常只读操作的确认弹窗，可在 Gemini **Connected Apps → Gemini Task Workspace Remote → 查看权限** 中把信任的只读工具（`workspace_roots`、`workspace_brief`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`git_read`、`skill_list`、`skill_load`、`spec_status`）设为**始终允许**，高敏工具（`run_command_task`、`workspace_delete`）保留**每次询问**。若遇到网页端权限重置，可参考下方的可选 Tampermonkey 辅助脚本。
@@ -109,7 +109,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 
 - **零开放入站端口**：`remote_server.py` 仅监听 `127.0.0.1:18865` 并开启 DNS 重绑定防护；`cloudflared` 仅发起纯出站 HTTP/2 加密连接。
 - **源码与私密状态物理隔离**：当仓库根目录下不存在 `data/` 时，`config.py` 自动读取 `%USERPROFILE%\.gemini-local-mcp\data`。所有路径解析都会直接拦截 `data/`、盘符根目录和 Windows 系统目录。
-- **严格适配 Gemini App 与防 `1185` 瘦身**：全部 32 个工具强制 `structured_output=False`、参数零 `anyOf`/`null`/`$defs`/`$ref` 并声明完整 `ToolAnnotations`。远程 Streamable HTTP 模式自动收紧默认读写/Git/Skill 回包体积，并在 `run_command_task` 同步超过 15 秒时自动转后台返回 `run_id`，避免网页端请求超时触发 `1185`。
+- **严格适配 Gemini App 与防 `1185` 瘦身**：全部 35 个工具强制 `structured_output=False`、参数零 `anyOf`/`null`/`$defs`/`$ref` 并声明完整 `ToolAnnotations`。远程 Streamable HTTP 模式自动收紧默认读写/Git/Skill 回包体积，并在 `run_command_task` 同步超过 15 秒时自动转后台返回 `run_id`，避免网页端请求超时触发 `1185`。
 
 ## 缓解 Gemini 网页端 `1185` 报错与频繁手动确认
 
@@ -148,15 +148,17 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 
 1. **`skill_list(query="")`** 实时扫描已配置目录（无需重启），只返回 `name`、`description`、`skill_dir` 与 `resource_dirs`，节省上下文。
 2. **`skill_load(name)`** 返回完整 `SKILL.md` 正文，并分类给出同目录下 `references`、`assets`、`scripts` 的绝对路径清单。
-3. Gemini 用 `workspace_read` / `workspace_read_batch` 按需读模板，用 `run_command_task` 在目标项目目录下执行配套脚本。
+3. Gemini 用已发布的 `workspace_read` / `workspace_read_batch` 按需读白名单内模板；仅在可写档位且有授权时用 `run_command_task` 在目标项目目录下执行脚本。
+
+启用两套新模板：在上述机主管理 JSON 的 `sources` 数组中合入 `"D:\\project\\gemini-local-mcp\\examples\\skills"`，再调用 `skill_list(query="code")`、`skill_load(name="progressive-code-pack")` 或 `skill_load(name="senior-code-audit")`。模板见[渐进探索](./examples/skills/progressive-code-pack/SKILL.md)与[只读审计](./examples/skills/senior-code-audit/SKILL.md)。只登记可信目录；克隆仓库的 Skill 不会自动加载。伴随文件读取仍须位于白名单目录。
 
 ## 工具清单
 
-全部 32 个工具在 Streamable HTTP（Gemini App）与 Stdio（Antigravity / Gemini CLI）两端完全共用。
+standard 档位在 HTTP 与 Stdio 发布 35 个工具；远端 slim 发布 33 个（隐藏 `workspace_read_batch` 与 `workspace_search`）；read_only 仅发布允许的只读工具。下表按 standard 档位列出。
 
 | 分组 | 数量 | 工具名 | 安全标注 |
 | :--- | ---: | :--- | :--- |
-| **工作区与多目录沙箱** | 12 | `workspace_roots`、`workspace_brief`、`workspace_set_dir`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`workspace_write`、`workspace_write_batch`、`workspace_patch`、`workspace_patch_batch`、`workspace_search`、`workspace_delete` | 只读（6）· 普通写（5）· 回收站两步删（1） |
+| **工作区与多目录沙箱** | 15 | `workspace_roots`、`workspace_brief`、`workspace_set_dir`、`workspace_list`、`workspace_read`、`workspace_read_batch`、`workspace_write`、`workspace_write_batch`、`workspace_patch`、`workspace_patch_batch`、`workspace_search`、`workspace_delete`、`workspace_code_pack`、`workspace_patch_preview`、`workspace_patch_commit` | 只读（7）· 普通写（6）· 提交／回收站删（2） |
 | **只读 Git 查询** | 1 | `git_read` | 只读 |
 | **本地 Skill 与 Spec 交接** | 4 | `skill_list`、`skill_load`、`spec_handoff`、`spec_status` | 只读（3）· 普通写（1） |
 | **任务板与产物归档** | 6 | `task_create`、`task_list`、`task_get`、`task_update_step`、`task_update_status`、`task_archive_artifact` | 只读（2）· 普通写（4） |
@@ -166,7 +168,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 <details>
 <summary><strong>核心源码入口与设计文档</strong></summary>
 
-- `mcp_server/server.py` — 32 个工具共享注册与 Stdio 入口
+- `mcp_server/server.py` — 35 个工具共享注册与 Stdio 入口
 - `mcp_server/remote_server.py` / `remote_auth.py` — Streamable HTTP（`/mcp`）、纯 ASGI 追踪/兼容中间件、OAuth 2.1 + PKCE + DCR（含 180 秒刷新宽限期）与 `/consent` 授权页
 - `mcp_server/workspace_fs.py` / `workspace_brief.py` / `path_guards.py` / `windows_recycle.py` — 多目录沙箱、一键项目快照、敏感凭据护栏、SHA-256 单文件与批量补丁、两步回收站删除
 - `mcp_server/git_tools.py` / `skills_loader.py` / `spec_handoff.py` — 只读 Git 查询、本地 `SKILL.md` 加载与 `workspace/inbox/LATEST_SPEC.json` 交接落盘
@@ -183,6 +185,37 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 </details>
 
 ## 运维与回滚
+
+### 服务端策略、代码探索与自检
+
+两份同名 `runtime.json` 分工不同：
+
+| 默认路径 | 职责 |
+| :--- | :--- |
+| `%USERPROFILE%\.gemini-local-mcp\runtime.json` | 启动器配置：隧道域名、端口、Cloudflare 参数、workspace/data 目录。模板为 [runtime.example.json](./examples/runtime.example.json)，需要时由 `start-gemini-remote.ps1 -RuntimeConfig` 指定。 |
+| `%USERPROFILE%\.gemini-local-mcp\data\runtime.json` | 服务端运行策略：`exec_profile`、`remote_slim_tools`。自定义 `GEMINI_TASK_DATA_DIR` 或启动器 `data_dir` 后，放在实际 data 目录内。模板为 [server-policy.example.json](./examples/server-policy.example.json)。 |
+
+例如由机主编辑**服务端策略文件**为 `{"exec_profile":"read_only","remote_slim_tools":true}`，用于只读审计。不要把这两个字段写进启动器文件：服务端不会从那里加载策略，doctor 会报告错放告警。MCP 工具不能修改策略；默认值为 `standard`、`false`。
+
+上表为已安装到用户目录时的路径；本地开发可能回退到仓库 `data/`。Stdio 仅在用户 data 已存在、仓库 data 不存在时优先使用用户目录。Named Tunnel 启动器优先选已存在的用户 data；显式目录按 `-DataDir`、`GEMINI_TASK_DATA_DIR`、启动器 `data_dir` 的顺序覆盖。查看启动器打印的 Data Dir，并让本地 doctor 使用同一目录；策略始终编辑实际 **data_dir/runtime.json**。
+
+启动时 `GEMINI_TASK_EXEC_PROFILE` 优先于服务端策略文件；`GEMINI_TASK_REMOTE_SLIM_TOOLS`（`1/true/yes/on` 或 `0/false/no/off`）优先于文件中的 slim 配置。变量必须传入服务端进程，只设在客户端无效。启动器 JSON 不参与策略优先级。非法执行档位／不可读策略按 read_only 关闭写入。**以 read_only 启动后，即使放宽文件／环境变量，也必须重启才能恢复 standard 工具声明。** 切换档位后重启服务并重连客户端，以刷新工具清单；standard 运行中改为 read_only 会即时拒绝写调用，但声明刷新仍需要重启／重连。
+
+- `workspace_code_pack(project_path="D:/project/app", rel_paths=["src/main.py"], query="handler", case_sensitive=false, glob="*.py")` 只检索指定文件；省略 `rel_paths` 才遍历项目。`glob` 对文件名或项目内相对路径做 fnmatch，大小写遵循 `case_sensitive`（默认不敏感）；query 默认大小写不敏感，支持字面量、不支持正则。code_pack 上限 **40 条匹配**；已发布的 `workspace_search` 可调至 **500 条**。远端 slim 隐藏 search/read_batch，保留 code_pack/read/list，较小声明的代价是大范围检索和批量正文需拆分调用。
+- 默认 `start_line=0, line_count=0` 返回最多 8 文件的元数据／大纲；正文切片要求恰好一个 `rel_path`、`start_line>=1`、`line_count=1..200`。翻页用实际 `slice.end_line + 1`；检查 `truncated`、`truncate_reason`、`next_action` 及逐文件大纲／imports 截断标记。候选计数仅代表已扫描范围，不保证全仓覆盖。大段正文用 `workspace_read(max_lines=2000)`，目录用 `workspace_list`；构造精确补丁时去掉展示用的 `N: ` 行号前缀。
+- `project_path="."` 使用 active_dir；`@workspace` 等根 alias 选择项目根，不切换 active_dir。交接到 `workspace_patch` 必须复用**同一 project_path**，并映射 `rel_path → path`、`sha256 → expected_sha256`。patch 默认 `project_path=""` 保持旧 active_dir 行为；显式指定项目根时，path 必须严格相对该项目。
+- `workspace_patch_preview` 支持 1–8 文件，逐项严格仅接受 `path/expected_sha256/old_text/new_text`，固定检查 `.py`／`.json` 语法。**Phase 3a 仅单文件预演可 commit。** 多文件须重新逐文件 preview/commit（非跨文件事务），或手写完整 spec 交本地执行；`spec_handoff` 不消费 preview_id。预演有效期 300 秒。
+- `workspace_patch_batch` 顺序执行，可能部分成功；单项可设 `check_syntax=false` 跳过 Python/JSON 中间态检查，在最后一步恢复检查。preview 不接受 `check_syntax` 或 `start_line`。保持原编码和换行，不用整文件覆写绕过冲突。
+- `receipt_persisted=false` 表示目标已提交成功：保留原 preview_id 重试同一 commit 补写回执，切勿重放补丁。`RECOVERY_REQUIRED` 应按相对路径／哈希核对，与机主对账外部修改；未提交预演过期则重新 preview。多硬链接目标禁止修改，junction／symlink 路径被拦截；应使用真实路径及机主管理的普通文件，不绕过保护。
+
+在仓库根目录运行只读体检；自定义目录时传入与服务端一致的 `GEMINI_TASK_DATA_DIR`：
+
+```powershell
+.\mcp_server\.venv\Scripts\python.exe .\scripts\devkit_doctor.py
+.\mcp_server\.venv\Scripts\python.exe .\scripts\devkit_doctor.py --json
+```
+
+报告包含工具与 Schema 字节预算、有效档位、data 隔离、ACL 状态、策略错放告警及修复建议。read_only 本身是正常档位：仍可读任务／运行状态，但不能写入、执行命令、调度或持久化任务。doctor 不修 ACL、不初始化状态、不编辑策略。虚拟环境缺失时，可先用 Python 3.11+ 运行以诊断依赖，再以 `uv sync --project mcp_server` 恢复锁定环境。
 
 ```powershell
 # 优雅停止本机 MCP 与 Cloudflare 隧道

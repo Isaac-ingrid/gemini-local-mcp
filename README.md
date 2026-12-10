@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 A local-first Windows MCP server that connects **Gemini App** (Web and Mobile), **Antigravity**, and **Gemini CLI** to allowlisted local project folders. Your source code, command execution, SQLite task board, and OAuth 2.1 keys stay on your Windows machine, exposed remotely only through an outbound tunnel or reverse proxy (such as Cloudflare Tunnel or Tailscale Funnel), or used locally over Stdio.
 
-[Quick Start](#quick-start) · [Architecture](#how-it-works) · [Security Boundaries](#security-boundaries) · [Tools (32)](#tool-reference) · [Local Skills](#local-skills-loader) · [Operations](#operations--rollback)
+[Quick Start](#quick-start) · [Architecture](#how-it-works) · [Security Boundaries](#security-boundaries) · [Tools (35)](#tool-reference) · [Local Skills](#local-skills-loader) · [Operations](#operations--rollback)
 
 <p align="center">
   <picture>
@@ -48,7 +48,7 @@ Keep all private state outside the repo and never echo raw tokens or passcodes i
 | **Zero-domain quick trial (Gemini App)** | None (only `cloudflared.exe`) | `scripts/run_cf_stack.py` issues a free `https://<random>.trycloudflare.com/mcp` URL | Trying Gemini App in 2 minutes (URL changes on restart) |
 | **Zero-domain fixed URL (Gemini App, no Cloudflare)** | Free **Tailscale Funnel** (`*.ts.net`), **ngrok**, or your own Nginx/Caddy/frp | Forward HTTPS 443 -> `http://127.0.0.1:18865`, then run `remote_server.py --public-url https://<your-url>` | Fixed HTTPS URL without buying a domain or using Cloudflare |
 | **Permanent custom domain (Gemini App)** | Budget 6–8 digit `.xyz` domain (~\$1/yr) + free Cloudflare Named Tunnel | `scripts/start-gemini-remote.ps1` reading `%USERPROFILE%\.gemini-local-mcp\runtime.json` ([step-by-step guide](./docs/custom-domain-cloudflare-tunnel.md)) | Daily long-term use with a stable URL |
-| **Local Stdio (Antigravity / Gemini CLI / Cursor)** | None (no tunnel, no OAuth) | Point your MCP client to `mcp_server/server.py` | Local desktop agents sharing all 32 tools |
+| **Local Stdio (Antigravity / Gemini CLI / Cursor)** | None (no tunnel, no OAuth) | Point your MCP client to `mcp_server/server.py` | Local desktop agents sharing all 35 tools |
 
 ### Option B: Manual Setup
 
@@ -92,7 +92,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 3. Switch to **Chat** mode, type `@Gemini Task Workspace`, and ask it to call `workspace_roots`.
 4. **(Recommended) Create a dedicated Gemini Gem prompt:** Create a custom Gem in Gemini Web (e.g. `Windows Local Workspace Assistant`) and paste the instructions from [examples/prompts/gemini-gem-assistant.md](./examples/prompts/gemini-gem-assistant.md) (adjusting the directory list to match your `allowed_roots.json`). It enforces `workspace_brief` startup, absolute-path targeting, batched SHA-256 patches, and the `[ALL_DONE]` hard-stop protocol—pairing with `SERVER_INSTRUCTIONS` and Tampermonkey `v0.5.0` to prevent post-task scope creep and cross-project edits.
 
-**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":32}`, `https://gemini.google.com/devmode` shows `32 / 32 tools`, and `workspace_brief` returns your allowlisted roots, Git summary, and top-level files.
+**Done when:** `http://127.0.0.1:18865/healthz` returns `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":35}`, `https://gemini.google.com/devmode` shows `35 / 35 tools`, and `workspace_brief` returns your allowlisted roots, Git summary, and top-level files.
 
 > [!TIP]
 > To cut down repetitive confirmation dialogs, open **Connected Apps -> Gemini Task Workspace Remote -> Permissions** in Gemini and mark trusted read-only tools (`workspace_roots`, `workspace_brief`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `git_read`, `skill_list`, `skill_load`, `spec_status`) as **Always allow**, while keeping `run_command_task` and `workspace_delete` on **Ask every time**. If Gemini Web resets permissions across sessions, see the optional Tampermonkey helper below.
@@ -109,7 +109,7 @@ Edit `%USERPROFILE%\.gemini-local-mcp\data\allowed_roots.json` to list the local
 
 - **Zero inbound Windows ports:** `remote_server.py` binds strictly to `127.0.0.1:18865` with DNS rebinding protection (`TransportSecuritySettings`); `cloudflared` opens outbound-only HTTP/2 tunnels to Cloudflare Edge.
 - **Physical separation of code and state:** `config.py` resolves `%USERPROFILE%\.gemini-local-mcp\data` when no repo-local `data/` folder exists. All path resolvers reject any target inside `data/`, drive roots, or top-level Windows OS directories.
-- **Gemini App schema compatibility & lean remote payloads:** All 32 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null`/`$defs`/`$ref` unions, and declare explicit `ToolAnnotations`. Remote Streamable HTTP mode also tightens default read/Git/skill response caps and auto-backgrounds `run_command_task` after 15s to prevent Web Chat `1185` timeouts.
+- **Gemini App schema compatibility & lean remote payloads:** All 35 tools set `structured_output=False` (omitting `outputSchema`), avoid `anyOf`/`null`/`$defs`/`$ref` unions, and declare explicit `ToolAnnotations`. Remote Streamable HTTP mode also tightens default read/Git/skill response caps and auto-backgrounds `run_command_task` after 15s to prevent Web Chat `1185` timeouts.
 
 ## Mitigating Gemini Web `1185` Errors & Confirmation Fatigue
 
@@ -148,15 +148,17 @@ Agent skills often bundle `references/` guides, `assets/` HTML/SVG templates, an
 
 1. **`skill_list(query="")`** scans configured sources live (no restart needed) and returns only `name`, `description`, `skill_dir`, and `resource_dirs` to keep context compact.
 2. **`skill_load(name)`** returns the full `SKILL.md` text plus categorized absolute paths for `references`, `assets`, and `scripts`.
-3. Gemini reads needed templates with `workspace_read` / `workspace_read_batch` and executes helper scripts via `run_command_task` while keeping `cwd` on your target project.
+3. Gemini reads allowed templates with `workspace_read` / `workspace_read_batch` (if published); scripts via `run_command_task` require writable profile and authorization. Keep `cwd` on the target project.
+
+To load the new trusted templates, merge `"D:\\project\\gemini-local-mcp\\examples\\skills"` into the `sources` array of that owner-managed JSON file, then call `skill_list(query="code")`, `skill_load(name="progressive-code-pack")` or `skill_load(name="senior-code-audit")`. See [progressive exploration](./examples/skills/progressive-code-pack/SKILL.md) and [read-only audit](./examples/skills/senior-code-audit/SKILL.md). Only register directories you trust; cloned repository skills are not automatically loaded. Companion file reads still require an allowlisted path.
 
 ## Tool Reference
 
-All 32 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravity / Gemini CLI).
+Standard mode publishes 35 tools over HTTP or Stdio. Remote slim publishes 33 (hides `workspace_read_batch` and `workspace_search`); read_only publishes only permitted read tools. Counts below describe standard mode.
 
 | Group | Count | Tools | Annotations |
 | :--- | ---: | :--- | :--- |
-| **Workspace & Roots** | 12 | `workspace_roots`, `workspace_brief`, `workspace_set_dir`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `workspace_write`, `workspace_write_batch`, `workspace_patch`, `workspace_patch_batch`, `workspace_search`, `workspace_delete` | Read-only (6) · Non-destructive write (5) · Destructive two-step trash (1) |
+| **Workspace & Roots** | 15 | `workspace_roots`, `workspace_brief`, `workspace_set_dir`, `workspace_list`, `workspace_read`, `workspace_read_batch`, `workspace_write`, `workspace_write_batch`, `workspace_patch`, `workspace_patch_batch`, `workspace_search`, `workspace_delete`, `workspace_code_pack`, `workspace_patch_preview`, `workspace_patch_commit` | Read-only (7) · Non-destructive write (6) · Destructive commit/trash (2) |
 | **Read-Only Git** | 1 | `git_read` | Read-only |
 | **Local Skills & Spec Handoff** | 4 | `skill_list`, `skill_load`, `spec_handoff`, `spec_status` | Read-only (3) · Non-destructive write (1) |
 | **Task Board & Artifacts** | 6 | `task_create`, `task_list`, `task_get`, `task_update_step`, `task_update_status`, `task_archive_artifact` | Read-only (2) · Non-destructive write (4) |
@@ -166,7 +168,7 @@ All 32 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravi
 <details>
 <summary><strong>Repository structure & key entry points</strong></summary>
 
-- `mcp_server/server.py` — Shared 32-tool registration and Stdio entrypoint
+- `mcp_server/server.py` — Shared 35-tool registration and Stdio entrypoint
 - `mcp_server/remote_server.py` / `remote_auth.py` — Streamable HTTP (`/mcp`), pure ASGI OAuth/trace middleware, OAuth 2.1 + PKCE + DCR (with 180s refresh grace window), and `/consent` UI
 - `mcp_server/workspace_fs.py` / `workspace_brief.py` / `path_guards.py` / `windows_recycle.py` — Multi-root sandbox, single-call project snapshot, credential-file guard, SHA-256 atomic & batch patching, two-step Recycle Bin delete
 - `mcp_server/git_tools.py` / `skills_loader.py` / `spec_handoff.py` — Read-only Git inspection, local `SKILL.md` loader, and `workspace/inbox/LATEST_SPEC.json` handoff writer
@@ -183,6 +185,37 @@ All 32 tools are shared across Streamable HTTP (Gemini App) and Stdio (Antigravi
 </details>
 
 ## Operations & Rollback
+
+### Server policy, exploration, and diagnostics
+
+Two different files are named `runtime.json`:
+
+| File (default location) | Purpose |
+| :--- | :--- |
+| `%USERPROFILE%\.gemini-local-mcp\runtime.json` | Launcher settings: tunnel URL, port, Cloudflare arguments, workspace/data directory selection. Use [runtime.example.json](./examples/runtime.example.json) with `start-gemini-remote.ps1 -RuntimeConfig` if needed. |
+| `%USERPROFILE%\.gemini-local-mcp\data\runtime.json` | Server policy only: `exec_profile` and `remote_slim_tools`. With custom `GEMINI_TASK_DATA_DIR` or launcher `data_dir`, place it in that effective data directory. Use [server-policy.example.json](./examples/server-policy.example.json). |
+
+For example, owner-edit the **server policy file** to `{"exec_profile":"read_only","remote_slim_tools":true}` for auditing. Do not put these keys in the launcher file: the server ignores them there, and doctor warns about misplaced keys. No MCP tool may edit server policy. Defaults are `standard` and `false`.
+
+These are the installed-home paths. Local-development setups may fall back to repository `data/`; Stdio prefers home state only when home data exists and repository data does not. The named-tunnel launcher prefers existing home data unless `-DataDir`, `GEMINI_TASK_DATA_DIR` or launcher `data_dir` selects another directory, in that order. Check the launcher's printed Data Dir and pass that same directory to local doctor; always edit the effective **data_dir/runtime.json** policy file.
+
+`GEMINI_TASK_EXEC_PROFILE` overrides the server policy file at startup; `GEMINI_TASK_REMOTE_SLIM_TOOLS` (`1/true/yes/on` or `0/false/no/off`) overrides its slim value. Set variables in the server process's environment, not only the client. Launcher JSON is never a server-policy source. Invalid execution profiles/unreadable policy fail closed to read_only. An already read_only startup remains restricted until restart, even if the file/environment is relaxed. Restart the server and reconnect clients after changing profiles to refresh tool declarations; restoring standard tools after read_only startup requires restart. Switching a standard server to read_only blocks mutating calls immediately, but reconnect/restart is still needed for an accurate published tool list.
+
+- `workspace_code_pack(project_path="D:/project/app", rel_paths=["src/main.py"], query="handler", case_sensitive=false, glob="*.py")` searches only those files; omit `rel_paths` for project search. `glob` uses fnmatch on filename or relative path and follows `case_sensitive` (default false); query is case-insensitive by default and supports literal text, not regex. Search returns at most **40 matches**, while published `workspace_search` supports up to **500**. Remote slim hides search/read_batch, but keeps code_pack, read and list; it trades larger searches and batch body reads for smaller declarations.
+- Default `start_line=0, line_count=0` returns metadata/outlines for up to 8 files. Body slices require exactly one `rel_path`, `start_line>=1`, and `line_count=1..200`. Continue at actual `slice.end_line + 1`; follow `truncated`, `truncate_reason`, `next_action`, and per-file outline/import truncation flags. Quota candidate counts refer to scanned files, not necessarily the whole project. Use `workspace_read(max_lines=2000)` for larger slices and `workspace_list` for directories. Strip the displayed `N: ` line prefixes when building exact patch text.
+- `project_path="."` uses active_dir; aliases such as `@workspace` select a root without switching active_dir. Pass the **same project_path** to `workspace_patch`, mapping code_pack `rel_path → path` and `sha256 → expected_sha256`. Patch's default `project_path=""` preserves legacy active_dir behavior; explicit project paths require strictly project-relative `path`.
+- `workspace_patch_preview` accepts 1–8 files, exactly `path/expected_sha256/old_text/new_text` per edit, and always checks `.py`/`.json` syntax. **Phase 3a commits only single-file previews.** For multiple files, create/commit separate previews (not a cross-file transaction), or hand-write a complete spec for local execution; `spec_handoff` does not consume preview_id. Previews expire after 300 seconds.
+- `workspace_patch_batch` is sequential and can partially succeed. Each item can set `check_syntax=false` for intentional intermediate Python/JSON states; re-enable it on the final edit. Preview does not accept `check_syntax` or `start_line`. Preserve original encoding/newlines; do not use whole-file overwrite to bypass a conflict.
+- `receipt_persisted=false` means the target was committed: keep the original preview_id and retry the same commit to persist its receipt; do not replay the patch. For `RECOVERY_REQUIRED`, inspect the reported relative path/hash and reconcile external edits with the owner. Expired, uncommitted previews require fresh preview. Hardlinked targets cannot be modified; junction/symlink paths are blocked. Use real paths and owner-managed regular files rather than bypassing guards.
+
+Run the read-only doctor from the repository root, using the same `GEMINI_TASK_DATA_DIR` as your server when customized:
+
+```powershell
+.\mcp_server\.venv\Scripts\python.exe .\scripts\devkit_doctor.py
+.\mcp_server\.venv\Scripts\python.exe .\scripts\devkit_doctor.py --json
+```
+
+The report includes tool/schema byte budgets, effective profiles, data isolation, ACL status, misplaced policy warnings and repair guidance. `read_only` itself is valid; task/run reads remain available, while writes/commands/schedules and task persistence are unavailable. Doctor never repairs ACLs, initializes state or edits policy. If the venv is absent, run it with Python 3.11+ for dependency diagnostics and restore the locked environment with `uv sync --project mcp_server`.
 
 ```powershell
 # Stop local MCP and cloudflared cleanly
