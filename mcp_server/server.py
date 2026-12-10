@@ -54,7 +54,10 @@ SERVER_INSTRUCTIONS = (
     "call skill_list to discover local skills and skill_load(name) to load the full SKILL.md along with absolute paths to references/, assets/ templates, and scripts/; "
     "read needed templates/references via workspace_read / workspace_read_batch using those absolute paths and run helper scripts via run_command_task while keeping cwd on the target project.\n"
     "6. Advisory/Spec handoff mode (参谋模式): when the user says 「参谋模式」 or 「spec mode」 to plan a task for local Antigravity, stay strictly read-only (`workspace_list`, `git_read`, sliced reads <= 200 lines), ask up to 5 clarifying questions first (business logic, interface/UX details, edge cases), and once aligned call `spec_handoff` to save the 300-1000 word spec into `workspace/inbox/` + `LATEST_SPEC.json` (never write spec files into the target project repo). Use `spec_status` to check the latest handoff status, completion receipt, and live Git drift.\n"
-    "7. When mentioning local file or directory paths in replies, format full paths clearly with inline backticks (e.g. `D:\\project\\app.py`)."
+    "7. When mentioning local file or directory paths in replies, format full paths clearly with inline backticks (e.g. `D:\\project\\app.py`).\n"
+    "8. Strict scope lock & hard-stop protocol（严格范围锁与完工即停协议）: "
+    "Only modify files inside the single target project directory and explicit task scope requested by the user—prefer passing absolute paths under that target project rather than switching global active_dir across projects, and never perform unsolicited refactors, cross-project edits, or git commits/pushes. "
+    "Once all requested tasks are completed and verified, report the concise change summary and verification output, end the reply with `[ALL_DONE]` on its own line, and DO NOT propose follow-up code edits or ask the user to click 'Yes/Continue' for extra tasks."
 )
 
 

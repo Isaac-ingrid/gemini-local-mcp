@@ -90,6 +90,7 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 1. 打开 `https://gemini.google.com` → **设置 → Connected Apps（已关联的应用）→ Add a custom app**，填入终端打印出的 `https://<你的地址>/mcp`。
 2. 在弹出的本机 OAuth 授权页输入 `%USERPROFILE%\.gemini-local-mcp\data\owner_credentials.json` 中自动生成的 `owner_passcode`。
 3. 切回 **`Chat` 模式**，输入 `@Gemini Task Workspace` 并让它调用 `workspace_roots`。
+4. **（可选推荐）配置专属 Gemini Gem 提示词**：在 Gemini 网页端新建一个 Gem（如 `windows-本地工作区助手`），将 [examples/prompts/gemini-gem-assistant.zh-CN.md](./examples/prompts/gemini-gem-assistant.zh-CN.md) 中的指令粘贴进去并按需调整目录清单。该提示词固化了 `workspace_brief` 开局、绝对路径优先、SHA-256 批量补丁与 `[ALL_DONE]` 完工即停协议，与服务端 `SERVER_INSTRUCTIONS` 及油猴脚本 `v0.5.0` 联动，可有效防止预设任务做完后继续触发额外修改或串改其他项目。
 
 **完成标志（Done when）**：`http://127.0.0.1:18865/healthz` 返回 `{"status":"ok","mode":"remote-streamable-http","version":"0.3.0","tool_count":32}`，`https://gemini.google.com/devmode` 显示 `32 / 32 tools`，且 `Chat` 中 `workspace_brief` 能一次返回白名单目录、Git 摘要与顶层文件清单。
 
@@ -119,16 +120,16 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 3. **长命令 15 秒自动转后台**：远程模式下 `run_command_task` 同步超过 15 秒会自动无缝移交 `run_worker.py` 在后台继续跑，并立刻返回 `status: "running"`、`run_id` 与实时日志尾部，避免单次 HTTP 请求被拖超时触发 `1185`。
 4. **可选 Tampermonkey 安全白名单脚本（[gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js)）**：
    - 使用 `@sandbox DOM` 运行在扩展隔离沙箱（绕开 `gemini.google.com` 的 CSP / Trusted Types；需在 `chrome://extensions` 中为 Tampermonkey 开启「允许用户脚本」）。
-   - 自动将 Gemini 卡片里被换成空格的工具名（如 `workspace write batch`）归一化匹配，对白名单工具（含受服务端高危命令黑名单、最小环境变量与 Job Object 护栏保护的 `run_command_task`）自动点击「始终允许 / Always allow」，`workspace_delete` 与 `schedule_*` 始终保留人工确认。
-   - 右下角提供双悬浮开关（中英文界面自适应）：**`MCP Auto: ON/OFF`** 控制安全工具授权卡；可选的 **`Auto 是` / `Auto Yes`** 控制自动续点末尾追问气泡（默认关闭，按对话独立计次最多 5 次、切对话自动暂停，命中删除/推送/强制覆盖/执行命令关键词时自动拦截）。
+   - 自动将 Gemini 卡片里被换成空格的工具名（如 `workspace write batch`）归一化匹配，对白名单工具（含受服务端高危命令黑名单、最小环境变量与 Job Object 护栏保护的 `run_command_task`）自动点击「始终允许 / Always allow」；**`workspace_delete`、`workspace_set_dir` 与 `schedule_*` 始终保留人工确认**。
+   - 右下角提供三枚悬浮开关（中英文界面自适应）：**`锁目录` / `Scope`** 按标签页/对话锁定允许写入或跑命令的项目路径前缀（发现卡片指向其他项目时自动拦截并亮 `[⏸ 越界拦截]`）、**`MCP Auto: ON/OFF`** 控制安全工具授权卡、可选的 **`Auto 是` / `Auto Yes`** 控制自动续点末尾追问气泡（默认关闭，按对话独立计次最多 10 次、切对话自动暂停；检测到 `[ALL_DONE]` / 全部完成信号自动停机亮 `[✓ 已完工]`，命中删除/推送/顺手优化/其他项目等发散追问词自动暂停亮 `[⏸ 需确认]`；点击被吞 4 秒后仍留在页面上会自动补点 1 次）。
 5. **同时开多个对话并行托管（多标签页工作流）**：
-   - 把每个并行任务开在**独立的浏览器标签页**（`gemini.google.com/app/...`），不要在同一个标签页里来回切对话。油猴脚本 `v0.4.3` 在每个标签页独立运行 `MutationObserver` 并实时更新标签页标题角标（**`[⏸ 需确认]`** 表示高危工具等你手动点、**`[⚠ 卡住]`** 表示「正在连接...」持续超 60 秒、**`[▶ 2/5]`** 表示正在托管、**`[✓ 5/5]`** 表示额度跑满已暂停），切去干别的事时扫一眼标签栏即可掌握进度。
+   - 把每个并行任务开在**独立的浏览器标签页**（`gemini.google.com/app/...`），不要在同一个标签页里来回切对话。油猴脚本 `v0.5.0` 在每个标签页独立运行 `MutationObserver` 并实时更新标签页标题角标（**`[⏸ 越界拦截]`** 表示命中项目路径锁、**`[⏸ 需确认]`** 表示高危工具或发散追问等你手动点、**`[⚠ 卡住]`** 表示「正在连接...」持续超 60 秒、**`[▶ 2/10]`** 表示正在托管、**`[✓ 已完工]`** / **`[✓ 10/10]`** 表示完工停机或额度跑满已暂停），切去干别的事时扫一眼标签栏即可掌握进度。
    - 在 Chrome（`设置 → 性能 → 始终让这些网站保持活动状态`）或 Edge（`永不使这些网站进入睡眠状态`）中添加 `gemini.google.com`，防止后台标签页被浏览器休眠。
-   - 由于 `active_dir` 是本机 MCP 全局共享状态，多开时请让不同标签页分别操作**不同的项目目录**，并在提示词中直接写**绝对路径**（如 `D:\project\app-a` 与 `D:\project\app-b`），避免互串工作目录。
-6. **已知限制——网页端 SSE 断流卡死（「正在连接 Gemini Task Workspace Remote...」）**：
-   - **原因**：代理节点切 IP 或同时开启 4 个以上活跃标签页并发时，浏览器到 Google 云端的 SSE 长连接可能静默断流（此时本机 MCP 与 Cloudflare 隧道本身仍正常返回 `200 OK`）。由于前端脚本无法安全区分「真断流」与「模型慢思考」，无法盲目自动掐断重试。
-   - **恢复手法**：不要直接按 `F5` 刷新（容易把当前对话刷成「无法连接到 Gemini」）；先点输入框里的 **停止生成（■）**，等 2 秒后点上一条消息旁的 **编辑（铅笔）图标** 原样重发（或直接发一句 `继续`）。若会话已失步，开新标签页用 `task_get` 或 `spec_status` 接力即可。
-   - **预防与提醒**：锁定不自动轮换 IP 的稳定代理节点，同时并发控制在 2–3 个标签页；油猴 `v0.4.3` 会在卡住 60 秒后于标签页标题亮出 **`[⚠ 卡住]`** 提醒你介入。
+   - 由于 `active_dir` 是本机 MCP 全局共享状态，多开时请让不同标签页分别操作**不同的项目目录**，并在提示词中直接写**绝对路径**（如 `D:\project\app-a` 与 `D:\project\app-b`），同时点右下角 **`锁目录`** 绑定当前标签页项目前缀，避免互串工作目录。
+6. **排查网页端断流卡死（「正在连接 Gemini Task Workspace Remote...」/ `ERR_QUIC_PROTOCOL_ERROR`）**：
+   - **首要根治（强烈推荐）**：代理下 Chrome 默认走 HTTP/3（QUIC / UDP 443）连 Google，UDP 丢包会触发 `ERR_QUIC_PROTOCOL_ERROR.QUIC_TOO_MANY_RTOS` 导致静默断流（本机 MCP 仍 `200 OK`）。打开 `chrome://flags/#enable-quic` 设为 **`Disabled`** 并重启即可切回稳定的 HTTP/2（TCP）。
+   - **偶发断流恢复手法**：若仍遇到卡住，不要直接按 `F5` 刷新（容易把当前对话刷成「无法连接到 Gemini」）；先点输入框里的 **停止生成（■）**，等 2 秒后点上一条消息旁的 **编辑（铅笔）图标** 原样重发（或直接发一句 `继续`）。若会话已失步，开新标签页用 `task_get` 或 `spec_status` 接力即可。
+   - **预防与提醒**：锁定不自动轮换 IP 的稳定代理节点，同时并发控制在 2–3 个标签页；油猴 `v0.5.0` 会在卡住 60 秒后于标签页标题亮出 **`[⚠ 卡住]`** 提醒你介入。
 
 ## 安全边界
 
@@ -172,8 +173,9 @@ Copy-Item .\examples\skill_sources.example.json "$state\data\skill_sources.json"
 - `mcp_server/command_runner.py` / `run_worker.py` — 最小环境变量执行器、高危拦截与 Win32 Job Object 清理
 - `mcp_server/task_board.py` / `scheduler.py` / `schedule_daemon.py` — SQLite 任务账本、非管理员本地调度守护进程与 Windows Toast
 - `scripts/start-gemini-remote.ps1` / `stop-remote-mcp.ps1` / `run_named_cf_stack.py` — 自动读取 `runtime.json` 的启停与托管脚本
+- [examples/prompts/gemini-gem-assistant.zh-CN.md](./examples/prompts/gemini-gem-assistant.zh-CN.md) — Gemini 网页端专属 Gem 指令模板（内置单项目绝对路径优先、SHA-256 批量补丁与 `[ALL_DONE]` 完工即停协议）
 - [examples/skills/spec-run/SKILL.md](./examples/skills/spec-run/SKILL.md) — 本地 Antigravity 一键 `/spec-run` 施工 Skill 模板
-- [examples/userscripts/gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js) — 可选 Tampermonkey 网页端安全白名单自动确认脚本（`workspace_delete` 与 `schedule_*` 始终保留人工确认）
+- [examples/userscripts/gemini-mcp-auto-approve.user.js](./examples/userscripts/gemini-mcp-auto-approve.user.js) — 可选 Tampermonkey 网页端安全白名单自动确认脚本（`workspace_delete`、`workspace_set_dir` 与 `schedule_*` 始终保留人工确认，内置 `[ALL_DONE]` 完工停机与标签页目录锁）
 - [docs/custom-domain-cloudflare-tunnel.zh-CN.md](./docs/custom-domain-cloudflare-tunnel.zh-CN.md) — 约 ¥7/年（\$1/年）6–8 位数字域名注册与 Cloudflare Named Tunnel 完整配置指南
 - [docs/gemini-bridge-upgrade-plan.md](./docs/gemini-bridge-upgrade-plan.md) — 架构对比与 P0/P1 安全加固记录
 - [docs/web-to-local-spec-handoff.md](./docs/web-to-local-spec-handoff.md) — 网页端 `spec_handoff` 出 Spec、本地 Antigravity `/spec-run` 施工的联动指南
