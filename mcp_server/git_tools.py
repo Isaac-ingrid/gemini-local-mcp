@@ -270,6 +270,7 @@ def _minimal_git_env() -> dict[str, str]:
         if key.upper() in _SAFE_GIT_ENV_KEYS:
             env[key] = value
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     return env

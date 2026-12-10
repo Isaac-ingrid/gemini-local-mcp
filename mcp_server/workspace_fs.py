@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import fnmatch
 import hashlib
 import os
@@ -15,8 +14,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import fs_guard
+import patch_core
 import windows_recycle
-from config import WorkspaceConfig, get_active_dir, load_allowed_roots, save_active_dir
+from write_lock import workspace_write_lock
+from config import (
+    WorkspaceConfig,
+    assert_mutating_profile_allowed,
+    get_active_dir,
+    load_allowed_roots,
+    save_active_dir,
+)
 from path_guards import (
     ALLOWED_SECRET_TEMPLATES,
     PROTECTED_SECRET_EXACT_NAMES,
@@ -54,15 +62,7 @@ _DELETE_TOKENS: dict[str, dict[str, Any]] = {}
 
 def _find_owning_root(path: Path, allowed_roots: dict[str, Path]) -> tuple[str, Path] | None:
     """Return the most specific allowlisted ``(alias, root_path)`` containing ``path``."""
-    resolved = path.resolve()
-    matches: list[tuple[str, Path]] = []
-    for alias, root in allowed_roots.items():
-        if resolved.is_relative_to(root):
-            matches.append((alias, root))
-    if not matches:
-        return None
-    matches.sort(key=lambda item: len(str(item[1])), reverse=True)
-    return matches[0]
+    return fs_guard.find_owning_root(path.resolve(), allowed_roots)
 
 
 def _raw_candidate_path(
@@ -73,7 +73,7 @@ def _raw_candidate_path(
 ) -> Path:
     """Build the un-resolved candidate path prior to symlink traversal."""
     allowed = load_allowed_roots(cfg)
-    cleaned = path_str.strip() or "."
+    cleaned = fs_guard.validate_raw_path_syntax(path_str)
     if base_root is None and cleaned != ".":
         alias_key = cleaned[1:] if cleaned.startswith("@") else cleaned
         if alias_key in allowed:
@@ -92,61 +92,13 @@ def resolve_workspace_path(
     must_exist: bool = False,
     base_root: Path | None = None,
 ) -> Path:
-    """Resolve a user-supplied path strictly within owner-allowlisted roots.
-
-    - Absolute paths (e.g. ``D:\\project\\app.py``) are allowed iff they resolve
-      inside an allowlisted root.
-    - Relative paths resolve against ``base_root`` (when given) or the active
-      working directory (``get_active_dir(cfg)``), and cannot traverse outside
-      the owning allowlisted root.
-    - Any path resolving inside ``cfg.data_dir`` is unconditionally rejected.
-    """
-    if "\x00" in path_str:
-        raise ValueError("Path contains null byte.")
-
-    allowed = load_allowed_roots(cfg)
-    cleaned = path_str.strip() or "."
-
-    # Allow root alias shorthand (e.g. "project" or "@project")
-    if base_root is None and cleaned != ".":
-        alias_key = cleaned[1:] if cleaned.startswith("@") else cleaned
-        if alias_key in allowed:
-            candidate = allowed[alias_key]
-            resolved = candidate.resolve(strict=must_exist)
-            if resolved.is_relative_to(cfg.data_dir.resolve()):
-                raise PermissionError("Access denied: sensitive data directory is protected.")
-            return resolved
-
-    raw_path = Path(cleaned)
-    if raw_path.is_absolute():
-        candidate = raw_path
-        expected_root: Path | None = None
-    else:
-        anchor = base_root.resolve() if base_root is not None else get_active_dir(cfg)
-        owner = _find_owning_root(anchor, allowed)
-        expected_root = owner[1] if owner else cfg.workspace_root.resolve()
-        candidate = anchor / raw_path
-
-    resolved = candidate.resolve(strict=False)
-
-    if resolved.is_relative_to(cfg.data_dir.resolve()):
-        raise PermissionError("Access denied: sensitive data directory is protected.")
-
-    if expected_root is not None:
-        if not resolved.is_relative_to(expected_root):
-            raise PermissionError(
-                f"Access denied: '{path_str}' escapes active root '{expected_root}'."
-            )
-    else:
-        if _find_owning_root(resolved, allowed) is None:
-            allowed_list = ", ".join(f"{k}={v}" for k, v in allowed.items())
-            raise PermissionError(
-                f"Access denied: '{path_str}' resolves outside allowlisted roots ({allowed_list})."
-            )
-
-    if must_exist:
-        resolved = candidate.resolve(strict=True)
-    return resolved
+    """Resolve a user-supplied path strictly within owner-allowlisted roots with ancestor reparse checks."""
+    return fs_guard.resolve_guarded_path(
+        cfg,
+        path_str,
+        must_exist=must_exist,
+        base_root=base_root,
+    )
 
 
 def to_relative_posix(cfg: WorkspaceConfig, path: Path) -> str:
@@ -183,6 +135,7 @@ def _collect_active_context(active_dir: Path) -> dict[str, Any]:
                 if k.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "COMSPEC"}
             }
             env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GIT_OPTIONAL_LOCKS"] = "0"
             proc = subprocess.run(
                 ["git", "-C", str(active_dir), "status", "--porcelain=v1", "-b"],
                 capture_output=True,
@@ -243,6 +196,7 @@ def list_allowed_roots_info(cfg: WorkspaceConfig) -> dict[str, Any]:
 
 def set_active_directory(cfg: WorkspaceConfig, path: str) -> dict[str, Any]:
     """Switch the active working directory to an allowlisted root or subdirectory within it."""
+    assert_mutating_profile_allowed(cfg, "workspace_set_dir")
     if not path or not path.strip():
         raise ValueError("path must not be empty.")
     target = resolve_workspace_path(cfg, path, must_exist=True)
@@ -282,48 +236,16 @@ def _assert_not_protected_secret(cfg: WorkspaceConfig, target: Path, raw_hint: s
 
 
 def _atomic_write_bytes(
-    cfg: WorkspaceConfig,
-    target: Path,
-    raw_bytes: bytes,
-    *,
+    cfg: WorkspaceConfig, target: Path, raw_bytes: bytes, *,
     raw_candidate: Path | None = None,
+    expected_identity: fs_guard.FileIdentity | None = None,
+    expected_sha256: str | None = None,
+    reject_hardlinks: bool = True,
 ) -> None:
-    """Atomically write bytes via a same-directory temp file + fsync + os.replace."""
-    if raw_candidate is not None and os.path.lexists(raw_candidate):
-        if windows_recycle.is_symlink_or_reparse_point(raw_candidate):
-            raise PermissionError("Refusing to write through symbolic link or reparse point.")
-    if os.path.lexists(target) and windows_recycle.is_symlink_or_reparse_point(target):
-        raise PermissionError("Refusing to write to symbolic link or reparse point.")
-
-    allowed = load_allowed_roots(cfg)
-    resolved_target = target.resolve()
-    if resolved_target in set(allowed.values()):
-        raise ValueError("Cannot overwrite an allowlisted root directory as a file.")
-    if resolved_target.is_relative_to(cfg.data_dir.resolve()):
-        raise PermissionError("Access denied: sensitive data directory is protected.")
-    _assert_not_protected_secret(
-        cfg,
-        resolved_target,
-        raw_hint=str(raw_candidate) if raw_candidate is not None else "",
-    )
-    if resolved_target.exists() and resolved_target.is_dir():
-        raise IsADirectoryError(f"Target path is a directory: '{to_relative_posix(cfg, resolved_target)}'")
-
-    resolved_target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".mcp-write-", dir=str(resolved_target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw_bytes)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, resolved_target)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+    from atomic_writer import atomic_write_bytes
+    atomic_write_bytes(cfg, target, raw_bytes, raw_candidate=raw_candidate,
+                       expected_identity=expected_identity, expected_sha256=expected_sha256,
+                       reject_hardlinks=reject_hardlinks)
 
 
 def list_entries(
@@ -348,8 +270,10 @@ def list_entries(
     iterator = target.rglob("*") if recursive else target.iterdir()
 
     for item in sorted(iterator, key=lambda p: (not p.is_dir(), p.as_posix().lower())):
-        # Re-verify symlinked children do not escape the owning allowlisted root.
+        # Re-verify symlinked/reparse children are skipped and do not escape owning root.
         try:
+            if fs_guard.has_reparse_in_chain(item, owning_root):
+                continue
             resolved_item = item.resolve()
             if not resolved_item.is_relative_to(owning_root) or resolved_item.is_relative_to(data_resolved):
                 continue
@@ -380,8 +304,13 @@ def list_entries(
 
 
 def decode_bytes(raw: bytes) -> tuple[str, str]:
-    """Decode bytes using UTF-8 with CP936/GBK fallback for Windows tools."""
-    for encoding in ("utf-8", "utf-8-sig", "cp936"):
+    """Decode bytes preserving UTF-8 BOM detection, UTF-8, and CP936/GBK fallback."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig"), "utf-8-sig"
+        except UnicodeDecodeError:
+            pass
+    for encoding in ("utf-8", "cp936"):
         try:
             return raw.decode(encoding), encoding
         except UnicodeDecodeError:
@@ -397,7 +326,7 @@ def read_text(
     max_lines: int = 200,
     max_return_bytes: int = MAX_READ_RETURN_BYTES,
 ) -> dict[str, Any]:
-    """Read a slice of a text file inside an allowlisted root, returning its SHA-256."""
+    """Read a slice of a text file inside an allowlisted root, returning its handle-bound SHA-256."""
     if start_line < 1:
         raise ValueError("start_line must be >= 1.")
     if max_lines < 1 or max_lines > 2000:
@@ -408,18 +337,21 @@ def read_text(
     if not target.is_file():
         raise IsADirectoryError(f"Not a file: '{to_relative_posix(cfg, target)}'")
 
-    st = target.stat()
-    if st.st_size > MAX_READ_FILE_BYTES:
-        raise ValueError(
-            f"File exceeds maximum readable text size ({MAX_READ_FILE_BYTES} bytes): "
-            f"'{to_relative_posix(cfg, target)}' ({st.st_size} bytes)."
-        )
-
-    raw = target.read_bytes()
+    allowed = load_allowed_roots(cfg)
+    owner = _find_owning_root(target, allowed)
+    owning_root = owner[1] if owner else cfg.workspace_root.resolve()
+    snap = fs_guard.read_verified_file_snapshot(
+        cfg,
+        target,
+        boundary_root=owning_root,
+        max_bytes=MAX_READ_FILE_BYTES,
+        reject_hardlinks=False,
+    )
+    raw = snap.raw
     if b"\x00" in raw[:4096]:
         raise ValueError(f"Refusing to read binary file '{to_relative_posix(cfg, target)}' as text.")
 
-    sha256 = _sha256_bytes(raw)
+    sha256 = snap.sha256
     text, encoding = decode_bytes(raw)
     lines = text.splitlines()
     total_lines = len(lines)
@@ -528,35 +460,68 @@ def write_text(
     mode: str = "overwrite",
 ) -> dict[str, Any]:
     """Atomically write or append UTF-8 text to a file inside an allowlisted root."""
-    if mode not in ("overwrite", "append"):
-        raise ValueError("mode must be 'overwrite' or 'append'.")
+    assert_mutating_profile_allowed(cfg, "workspace_write")
+    with workspace_write_lock(cfg):
+        if mode not in ("overwrite", "append"):
+            raise ValueError("mode must be 'overwrite' or 'append'.")
 
-    raw_candidate = _raw_candidate_path(cfg, path)
-    if os.path.lexists(raw_candidate) and windows_recycle.is_symlink_or_reparse_point(raw_candidate):
-        raise PermissionError("Refusing to write through symbolic link or reparse point.")
+        raw_candidate = _raw_candidate_path(cfg, path)
+        if os.path.lexists(raw_candidate) and windows_recycle.is_symlink_or_reparse_point(raw_candidate):
+            raise PermissionError("Refusing to write through symbolic link or reparse point.")
 
-    allowed = load_allowed_roots(cfg)
-    target = resolve_workspace_path(cfg, path, must_exist=False)
-    if target in set(allowed.values()):
-        raise ValueError("Cannot overwrite an allowlisted root directory as a file.")
-    if target.exists() and target.is_dir():
-        raise IsADirectoryError(f"Target path is a directory: '{to_relative_posix(cfg, target)}'")
+        allowed = load_allowed_roots(cfg)
+        target = resolve_workspace_path(cfg, path, must_exist=False)
+        if target in set(allowed.values()):
+            raise ValueError("Cannot overwrite an allowlisted root directory as a file.")
+        if target.exists() and target.is_dir():
+            raise IsADirectoryError(f"Target path is a directory: '{to_relative_posix(cfg, target)}'")
 
-    content_bytes = content.encode("utf-8")
-    if mode == "append" and target.exists():
-        new_bytes = target.read_bytes() + content_bytes
-    else:
-        new_bytes = content_bytes
+        owner = _find_owning_root(target, allowed)
+        owning_root = owner[1] if owner else cfg.workspace_root.resolve()
+        content_bytes = content.encode("utf-8")
+        existing_identity: fs_guard.FileIdentity | None = None
+        existing_sha256: str | None = None
+        if mode == "append" and os.path.lexists(target):
+            snap = fs_guard.read_verified_file_snapshot(
+                cfg,
+                target,
+                boundary_root=owning_root,
+                max_bytes=MAX_READ_FILE_BYTES,
+                reject_hardlinks=True,
+            )
+            existing_identity = snap.identity
+            existing_sha256 = snap.sha256
+            new_bytes = snap.raw + content_bytes
+        else:
+            if os.path.lexists(target):
+                existing_identity = fs_guard.inspect_existing_file(
+                    cfg,
+                    target,
+                    boundary_root=owning_root,
+                    reject_hardlinks=True,
+                )
+            new_bytes = content_bytes
 
-    _atomic_write_bytes(cfg, target, new_bytes, raw_candidate=raw_candidate)
+        _atomic_write_bytes(
+            cfg,
+            target,
+            new_bytes,
+            raw_candidate=raw_candidate,
+            expected_identity=existing_identity,
+            expected_sha256=existing_sha256,
+            reject_hardlinks=True,
+        )
 
-    return {
-        "path": to_relative_posix(cfg, target),
-        "mode": mode,
-        "chars_written": len(content),
-        "size_bytes": target.stat().st_size,
-        "sha256": _sha256_bytes(new_bytes),
-    }
+        return {
+            "path": to_relative_posix(cfg, target),
+            "mode": mode,
+            "chars_written": len(content),
+            "size_bytes": target.stat().st_size,
+            "sha256": _sha256_bytes(new_bytes),
+        }
+
+
+compute_surgical_patch = patch_core.compute_surgical_patch
 
 
 def patch_text(
@@ -567,8 +532,11 @@ def patch_text(
     new_text: str,
     *,
     start_line: int = 0,
+    check_syntax: bool = True,
+    project_path: str = "",
 ) -> dict[str, Any]:
-    """Apply a surgical, SHA-256 optimistic-locked, unique-match patch atomically."""
+    """Apply a surgical, SHA-256 optimistic-locked, local-byte-preserving unique patch atomically."""
+    assert_mutating_profile_allowed(cfg, "workspace_patch")
     if not expected_sha256 or not expected_sha256.strip():
         raise ValueError("expected_sha256 must not be empty.")
     if not old_text:
@@ -576,105 +544,68 @@ def patch_text(
     if start_line < 0:
         raise ValueError("start_line must be >= 0.")
 
-    raw_candidate = _raw_candidate_path(cfg, path)
+    project_root = None
+    if project_path:
+        project_root = fs_guard.resolve_guarded_path(cfg, project_path, must_exist=True)
+        if not project_root.is_dir():
+            raise NotADirectoryError("project_path must resolve to an existing directory.")
+        owner = _find_owning_root(project_root, load_allowed_roots(cfg))
+        if owner is None:
+            raise PermissionError("Access denied: project_path is outside allowlisted roots.")
+        fs_guard.verify_no_reparse_ancestors(project_root, owner[1])
+        path = fs_guard.ensure_strict_relative_path(path)
+    raw_candidate = _raw_candidate_path(cfg, path, base_root=project_root)
     if os.path.lexists(raw_candidate) and windows_recycle.is_symlink_or_reparse_point(raw_candidate):
         raise PermissionError("Refusing to patch through symbolic link or reparse point.")
 
-    target = resolve_workspace_path(cfg, path, must_exist=True)
+    target = resolve_workspace_path(cfg, path, must_exist=True, base_root=project_root)
     _assert_not_protected_secret(cfg, target, raw_hint=path)
-    rel = to_relative_posix(cfg, target)
+    rel = target.relative_to(project_root).as_posix() if project_root else to_relative_posix(cfg, target)
     if not target.is_file():
         raise IsADirectoryError(f"Not a file: '{rel}'")
 
-    st = target.stat()
-    if st.st_size > MAX_READ_FILE_BYTES:
-        raise ValueError(
-            f"File exceeds maximum patchable text size ({MAX_READ_FILE_BYTES} bytes): '{rel}'."
-        )
-
-    raw = target.read_bytes()
-    if b"\x00" in raw[:4096]:
-        raise ValueError(f"Refusing to patch binary file '{rel}'.")
-
-    current_sha256 = _sha256_bytes(raw)
-    if current_sha256.lower() != expected_sha256.strip().lower():
-        raise ValueError(
-            f"SHA-256 mismatch for '{rel}': expected '{expected_sha256.strip()}', "
-            f"actual '{current_sha256}'. Call workspace_read again to refresh content and sha256."
-        )
-
-    text, encoding = decode_bytes(raw)
-    uses_crlf = "\r\n" in text
-    norm_text = text.replace("\r\n", "\n")
-    norm_old = old_text.replace("\r\n", "\n")
-    norm_new = new_text.replace("\r\n", "\n")
-
-    matches: list[tuple[int, int]] = []
-    search_from = 0
-    while True:
-        idx = norm_text.find(norm_old, search_from)
-        if idx == -1:
-            break
-        line_no = norm_text.count("\n", 0, idx) + 1
-        matches.append((idx, line_no))
-        search_from = idx + 1
-
-    if start_line > 0:
-        matches = [m for m in matches if m[1] == start_line]
-
-    if not matches:
-        hint = f" starting at line {start_line}" if start_line > 0 else ""
-        raise ValueError(f"old_text was not found in '{rel}'{hint}.")
-    if len(matches) > 1:
-        match_lines = [m[1] for m in matches[:10]]
-        raise ValueError(
-            f"old_text matched {len(matches)} locations in '{rel}' (lines {match_lines}). "
-            "Provide more surrounding context or specify an exact start_line."
-        )
-
-    match_idx, match_line = matches[0]
-    updated_norm = norm_text[:match_idx] + norm_new + norm_text[match_idx + len(norm_old) :]
-    updated_text = updated_norm.replace("\n", "\r\n") if uses_crlf else updated_norm
-
-    if encoding == "utf-8-sig":
-        new_raw = updated_text.encode("utf-8-sig")
-    elif encoding == "cp936":
-        try:
-            new_raw = updated_text.encode("cp936")
-        except UnicodeEncodeError:
-            new_raw = updated_text.encode("utf-8")
-    else:
-        new_raw = updated_text.encode("utf-8")
-
-    _atomic_write_bytes(cfg, target, new_raw, raw_candidate=raw_candidate)
-    new_sha256 = _sha256_bytes(new_raw)
-
-    old_end_line = match_line + norm_old.count("\n")
-    new_end_line = match_line + norm_new.count("\n")
-
-    diff_lines = list(
-        difflib.unified_diff(
-            norm_text.splitlines(),
-            updated_norm.splitlines(),
-            fromfile=f"a/{rel}",
-            tofile=f"b/{rel}",
-            lineterm="",
-            n=3,
-        )
+    allowed = load_allowed_roots(cfg)
+    owner = _find_owning_root(target, allowed)
+    owning_root = project_root if project_root else (owner[1] if owner else cfg.workspace_root.resolve())
+    snap = fs_guard.read_verified_file_snapshot(
+        cfg,
+        target,
+        boundary_root=owning_root,
+        max_bytes=MAX_READ_FILE_BYTES,
+        reject_hardlinks=True,
     )
-    diff_text = "\n".join(diff_lines)
-    if len(diff_text) > MAX_PATCH_DIFF_CHARS:
-        diff_text = diff_text[:MAX_PATCH_DIFF_CHARS] + "\n... [diff truncated]"
+    computed = compute_surgical_patch(
+        snap.raw,
+        snap.sha256,
+        rel,
+        expected_sha256=expected_sha256,
+        old_text=old_text,
+        new_text=new_text,
+        start_line=start_line,
+        max_diff_chars=MAX_PATCH_DIFF_CHARS,
+        check_syntax=check_syntax,
+    )
+    new_raw: bytes = computed["new_raw"]
+
+    _atomic_write_bytes(
+        cfg,
+        target,
+        new_raw,
+        raw_candidate=raw_candidate,
+        expected_identity=snap.identity,
+        expected_sha256=snap.sha256,
+        reject_hardlinks=True,
+    )
 
     return {
         "path": rel,
-        "old_sha256": current_sha256,
-        "new_sha256": new_sha256,
-        "start_line": match_line,
-        "old_end_line": old_end_line,
-        "new_end_line": new_end_line,
-        "size_bytes": len(new_raw),
-        "diff": diff_text,
+        "old_sha256": computed["old_sha256"],
+        "new_sha256": computed["new_sha256"],
+        "start_line": computed["start_line"],
+        "old_end_line": computed["old_end_line"],
+        "new_end_line": computed["new_end_line"],
+        "size_bytes": computed["size_bytes"],
+        "diff": computed["diff"],
     }
 
 
@@ -683,6 +614,7 @@ def write_text_batch(
     files: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Validate and atomically write up to 12 UTF-8 text files in one call."""
+    assert_mutating_profile_allowed(cfg, "workspace_write_batch")
     if not isinstance(files, list) or not files:
         raise ValueError("files must be a non-empty list of file objects.")
     if len(files) > MAX_WRITE_BATCH_FILES:
@@ -731,6 +663,15 @@ def write_text_batch(
             raise IsADirectoryError(
                 f"Target path is a directory: '{to_relative_posix(cfg, target)}'"
             )
+        if os.path.lexists(target):
+            owner = _find_owning_root(target, allowed)
+            owning_root = owner[1] if owner else cfg.workspace_root.resolve()
+            fs_guard.inspect_existing_file(
+                cfg,
+                target,
+                boundary_root=owning_root,
+                reject_hardlinks=True,
+            )
         if target in seen_targets:
             raise ValueError(
                 f"Duplicate target path in batch: '{to_relative_posix(cfg, target)}'."
@@ -773,6 +714,7 @@ def patch_text_batch(
     patches: list[dict[str, Any]],
     *,
     stop_on_error: bool = False,
+    check_syntax: bool = True,
 ) -> dict[str, Any]:
     """Apply up to 12 SHA-256 optimistic-locked patches in one call.
 
@@ -780,6 +722,7 @@ def patch_text_batch(
     SHA-256 obtained before the batch; once the first patch succeeds, subsequent
     patches for that file automatically chain onto the newly written SHA-256.
     """
+    assert_mutating_profile_allowed(cfg, "workspace_patch_batch")
     if not isinstance(patches, list) or not patches:
         raise ValueError("patches must be a non-empty list of patch objects.")
     if len(patches) > MAX_PATCH_BATCH_ITEMS:
@@ -818,6 +761,9 @@ def patch_text_batch(
                 raise ValueError(f"patches[{idx}].new_text must be a string.")
 
             start_line = _parse_batch_start_line(item.get("start_line", 0), idx)
+            item_check_syntax = item.get("check_syntax", check_syntax)
+            if not isinstance(item_check_syntax, bool):
+                raise ValueError(f"patches[{idx}].check_syntax must be a boolean.")
 
             target = resolve_workspace_path(cfg, raw_path_label, must_exist=True)
             effective_sha = expected_sha256.strip()
@@ -834,6 +780,7 @@ def patch_text_batch(
                 old_text,
                 new_text,
                 start_line=start_line,
+                check_syntax=item_check_syntax,
             )
 
             if target not in initial_sha_by_target:
@@ -906,6 +853,8 @@ def search_text(
 
     for item in candidates:
         try:
+            if fs_guard.has_reparse_in_chain(item, owning_root):
+                continue
             resolved_item = item.resolve()
             if (
                 not resolved_item.is_relative_to(owning_root)
@@ -977,6 +926,7 @@ def delete_entry(
     - ``mode="trash"``: consumes ``confirmation_token``, re-verifies the file has
       not changed since preview, and moves it to the Windows Recycle Bin.
     """
+    assert_mutating_profile_allowed(cfg, "workspace_delete")
     if mode not in ("preview", "trash"):
         raise ValueError("mode must be 'preview' or 'trash'.")
 

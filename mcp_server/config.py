@@ -14,6 +14,10 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_ROOTS_FILENAME = "allowed_roots.json"
 ACTIVE_DIR_FILENAME = "active_dir.json"
 SKILL_SOURCES_FILENAME = "skill_sources.json"
+RUNTIME_CONFIG_FILENAME = "runtime.json"
+VALID_EXEC_PROFILES = frozenset({"standard", "read_only"})
+_TRUE_BOOL_STRINGS = frozenset({"1", "true", "yes", "on"})
+_FALSE_BOOL_STRINGS = frozenset({"0", "false", "no", "off"})
 
 _WINDOWS_SYSTEM_DIRS = frozenset(
     {
@@ -41,6 +45,7 @@ class WorkspaceConfig:
     artifacts_dir: Path
     schedules_dir: Path
     exec_mode: str
+    exec_profile: str = "standard"
 
     @property
     def allowed_roots_file(self) -> Path:
@@ -53,6 +58,11 @@ class WorkspaceConfig:
     @property
     def skill_sources_file(self) -> Path:
         return self.data_dir / SKILL_SOURCES_FILENAME
+
+    @property
+    def runtime_config_file(self) -> Path:
+        """Server policy only; launcher state_home/runtime.json is never a policy source."""
+        return self.data_dir / RUNTIME_CONFIG_FILENAME
 
 
 def _is_unsafe_root(path: Path, data_dir: Path) -> bool:
@@ -191,6 +201,70 @@ def _default_state_home(repo_root: Path) -> Path:
     return repo_root
 
 
+def _normalize_exec_profile(raw: str) -> str:
+    val = (raw or "").strip().lower()
+    if not val:
+        return ""
+    if val in VALID_EXEC_PROFILES:
+        return val
+    return "read_only"
+
+
+def _read_exec_profile_from_file(runtime_file: Path) -> str:
+    if not runtime_file.is_file():
+        return ""
+    try:
+        payload = json.loads(runtime_file.read_text(encoding="utf-8-sig"))
+        if isinstance(payload, dict) and "exec_profile" in payload:
+            raw_val = payload.get("exec_profile")
+            return _normalize_exec_profile("" if raw_val is None else str(raw_val))
+    except Exception:
+        return "read_only"
+    return ""
+
+
+def get_effective_exec_profile(cfg: WorkspaceConfig) -> str:
+    """Resolve active execution profile ('standard' or 'read_only'), reading data/runtime.json live."""
+    if _normalize_exec_profile(cfg.exec_profile) == "read_only":
+        return "read_only"
+    env_prof = _normalize_exec_profile(os.environ.get("GEMINI_TASK_EXEC_PROFILE", ""))
+    if env_prof:
+        return env_prof
+    rt_prof = _read_exec_profile_from_file(cfg.runtime_config_file)
+    if rt_prof:
+        return rt_prof
+    return "standard"
+
+
+def assert_mutating_profile_allowed(cfg: WorkspaceConfig, operation: str = "mutation") -> None:
+    """Raise PermissionError when effective exec_profile is 'read_only'."""
+    if get_effective_exec_profile(cfg) == "read_only":
+        raise PermissionError(
+            f"EXEC_PROFILE_READ_ONLY: '{operation}' is disabled while exec_profile is 'read_only'."
+        )
+
+
+def is_remote_slim_tools_enabled(cfg: WorkspaceConfig) -> bool:
+    """Return True when remote_mode should hide legacy search/batch-read declarations overlapped by workspace_code_pack."""
+    env_raw = os.environ.get("GEMINI_TASK_REMOTE_SLIM_TOOLS", "").strip().lower()
+    if env_raw in _TRUE_BOOL_STRINGS:
+        return True
+    if env_raw in _FALSE_BOOL_STRINGS:
+        return False
+    if cfg.runtime_config_file.is_file():
+        try:
+            payload = json.loads(cfg.runtime_config_file.read_text(encoding="utf-8-sig"))
+            if isinstance(payload, dict):
+                value = payload.get("remote_slim_tools", False)
+                if isinstance(value, bool):
+                    return value
+                if isinstance(value, str):
+                    return value.strip().lower() in _TRUE_BOOL_STRINGS
+        except Exception:
+            return False
+    return False
+
+
 def load_config() -> WorkspaceConfig:
     """Resolve workspace configuration from environment variables or defaults."""
     repo_root = Path(
@@ -204,6 +278,11 @@ def load_config() -> WorkspaceConfig:
         os.environ.get("GEMINI_TASK_DATA_DIR", str(state_home / "data"))
     ).resolve()
     exec_mode = os.environ.get("WORKSPACE_EXEC_MODE", "workspace_only").strip() or "workspace_only"
+    exec_profile = (
+        _normalize_exec_profile(os.environ.get("GEMINI_TASK_EXEC_PROFILE", ""))
+        or _read_exec_profile_from_file(data_dir / RUNTIME_CONFIG_FILENAME)
+        or "standard"
+    )
 
     return WorkspaceConfig(
         repo_root=repo_root,
@@ -215,6 +294,7 @@ def load_config() -> WorkspaceConfig:
         artifacts_dir=workspace_root / "artifacts",
         schedules_dir=workspace_root / "schedules",
         exec_mode=exec_mode,
+        exec_profile=exec_profile,
     )
 
 

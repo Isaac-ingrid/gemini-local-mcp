@@ -18,7 +18,7 @@ SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from config import ensure_layout, load_config
+from config import ensure_layout, get_effective_exec_profile, load_config
 from task_board import connect_db, init_db, utc_now_iso
 from workspace_fs import resolve_workspace_path
 
@@ -111,6 +111,8 @@ def _run_script(script_path: Path, cwd: Path) -> int:
 
 def run_once_tick(cfg) -> list[str]:
     """Check all schedules once and execute any due local jobs."""
+    if get_effective_exec_profile(cfg) == "read_only":
+        return []
     now_local = datetime.now().astimezone()
     fired: list[str] = []
     with connect_db(cfg.db_path) as conn:

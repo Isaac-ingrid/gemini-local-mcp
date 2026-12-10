@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from command_runner import _is_pid_alive, run_hidden_cli, start_or_run, validate_command
-from config import WorkspaceConfig
+from config import WorkspaceConfig, assert_mutating_profile_allowed
 from task_board import connect_db, init_db, utc_now_iso
 from workspace_fs import resolve_workspace_path, to_relative_posix
 
@@ -144,6 +144,7 @@ def create_scheduled_task(
     register_windows_scheduler: bool = True,
 ) -> dict[str, Any]:
     """Create a scheduled task script, registering in Windows Task Scheduler or falling back to local daemon."""
+    assert_mutating_profile_allowed(cfg, "schedule_create")
     if not NAME_PATTERN.match(name):
         raise ValueError("name must match ^[A-Za-z0-9_-]{1,48}$.")
     if mode not in VALID_MODES:
@@ -272,6 +273,7 @@ def run_schedule_now(
     background: bool = False,
 ) -> dict[str, Any]:
     """Execute a saved scheduled job immediately and record it in the runs ledger."""
+    assert_mutating_profile_allowed(cfg, "schedule_run_now")
     init_db(cfg)
     with connect_db(cfg.db_path) as conn:
         row = conn.execute(
@@ -304,6 +306,7 @@ def run_schedule_now(
 
 def delete_scheduled_task(cfg: WorkspaceConfig, schedule_id_or_name: str) -> dict[str, Any]:
     """Delete a scheduled task from SQLite, its script file, and Windows Task Scheduler."""
+    assert_mutating_profile_allowed(cfg, "schedule_delete")
     init_db(cfg)
     with connect_db(cfg.db_path) as conn:
         row = conn.execute(
@@ -361,6 +364,7 @@ def control_scheduler_daemon(cfg: WorkspaceConfig, action: str = "status") -> di
     if action == "status":
         return {"running": current_pid is not None, "pid": current_pid, "started_at": started_at}
 
+    assert_mutating_profile_allowed(cfg, f"schedule_daemon:{action}")
     if action == "stop":
         stopped = False
         if current_pid is not None:

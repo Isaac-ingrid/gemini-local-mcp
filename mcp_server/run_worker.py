@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from command_runner import WindowsJobObject, build_safe_subprocess_env
+from command_runner import WindowsJobObject, build_safe_subprocess_env, spawn_process_in_job
 from config import load_config
 from task_board import connect_db, utc_now_iso
 
@@ -38,15 +38,15 @@ def main() -> int:
     status = "completed"
     try:
         with log_path.open("a", encoding="utf-8", errors="replace") as log_fh:
-            proc = subprocess.Popen(
+            proc = spawn_process_in_job(
                 cmd,
+                job=job,
                 cwd=args.cwd,
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
                 creationflags=creation_flags,
                 env=safe_env,
             )
-            job.assign_pid(proc.pid)
             timeout = args.timeout if args.timeout > 0 else None
             try:
                 exit_code = proc.wait(timeout=timeout)

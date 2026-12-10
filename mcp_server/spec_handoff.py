@@ -11,7 +11,9 @@ from typing import Any
 
 import git_tools
 import scheduler
-from config import WorkspaceConfig
+import fs_guard
+from path_guards import is_protected_secret_file
+from config import WorkspaceConfig, assert_mutating_profile_allowed
 from task_board import utc_now_iso
 from workspace_fs import (
     _atomic_write_bytes,
@@ -73,6 +75,7 @@ def write_spec_handoff(
     notify: bool = True,
 ) -> dict[str, Any]:
     """Persist a handoff spec atomically inside workspace/inbox/ regardless of active_dir."""
+    assert_mutating_profile_allowed(cfg, "spec_handoff")
     clean_title = (title or "").strip()
     if not clean_title:
         raise ValueError("title must not be empty.")
@@ -238,8 +241,9 @@ def read_spec_status(
     include_spec_content: bool = False,
 ) -> dict[str, Any]:
     """Read workspace/inbox/LATEST_SPEC.json status, completion receipt, and live Git drift."""
-    inbox_dir = cfg.inbox_dir.resolve()
-    pointer_path = (inbox_dir / LATEST_SPEC_FILENAME).resolve()
+    inbox_dir = cfg.inbox_dir.absolute()
+    fs_guard.verify_no_reparse_ancestors(inbox_dir, cfg.workspace_root)
+    pointer_path = inbox_dir / LATEST_SPEC_FILENAME
     if not pointer_path.exists():
         return {
             "exists": False,
@@ -247,7 +251,11 @@ def read_spec_status(
             "latest_pointer_path": str(pointer_path),
         }
 
-    raw_pointer = pointer_path.read_text(encoding="utf-8-sig")
+    if is_protected_secret_file(pointer_path):
+        raise PermissionError("Access denied: protected credential or private-key file.")
+    raw_pointer = fs_guard.read_verified_file_snapshot(
+        cfg, pointer_path, boundary_root=inbox_dir, max_bytes=MAX_SPEC_BYTES
+    ).raw.decode("utf-8-sig")
     try:
         data = json.loads(raw_pointer)
     except json.JSONDecodeError as exc:
@@ -258,11 +266,11 @@ def read_spec_status(
     spec_filename = str(data.get("spec_filename", "") or "").strip()
     candidate_spec: Path | None = None
     if spec_filename:
-        cand = (inbox_dir / Path(spec_filename).name).resolve()
+        cand = inbox_dir / Path(spec_filename).name
         if cand.is_relative_to(inbox_dir):
             candidate_spec = cand
     if candidate_spec is None and data.get("spec_path"):
-        cand = Path(str(data["spec_path"])).resolve()
+        cand = Path(str(data["spec_path"])).absolute()
         if cand.is_relative_to(inbox_dir):
             candidate_spec = cand
 
@@ -301,7 +309,11 @@ def read_spec_status(
 
     if include_spec_content:
         if spec_file_exists and candidate_spec is not None:
-            full_text = candidate_spec.read_text(encoding="utf-8-sig")
+            if is_protected_secret_file(candidate_spec):
+                raise PermissionError("Access denied: protected credential or private-key file.")
+            full_text = fs_guard.read_verified_file_snapshot(
+                cfg, candidate_spec, boundary_root=inbox_dir, max_bytes=MAX_SPEC_BYTES
+            ).raw.decode("utf-8-sig")
             truncated = len(full_text) > MAX_SPEC_STATUS_CONTENT_CHARS
             result["spec_content"] = (
                 full_text[:MAX_SPEC_STATUS_CONTENT_CHARS] if truncated else full_text

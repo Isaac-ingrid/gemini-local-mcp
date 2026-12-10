@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from config import WorkspaceConfig
+from config import WorkspaceConfig, assert_mutating_profile_allowed
 from workspace_fs import resolve_workspace_path, to_relative_posix
 
 TASK_STATUSES = frozenset({"pending", "in_progress", "completed", "failed", "cancelled"})
@@ -113,6 +113,14 @@ def init_db(cfg: WorkspaceConfig) -> None:
         conn.executescript(SCHEMA_SQL)
 
 
+@contextmanager
+def connect_db_readonly(db_path: Path) -> Iterator[sqlite3.Connection]:
+    """Query a committed in-memory image without creating SQLite sidecars."""
+    from readonly_db import readonly_connection
+    with readonly_connection(db_path) as conn:
+        yield conn
+
+
 def _new_id(prefix: str) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
     suffix = uuid.uuid4().hex[:6]
@@ -142,6 +150,7 @@ def create_task(
     priority: str = "normal",
 ) -> dict[str, Any]:
     """Create a persistent task with optional ordered checklist steps."""
+    assert_mutating_profile_allowed(cfg, "task_create")
     if not title.strip():
         raise ValueError("title must not be empty.")
     if priority not in PRIORITIES:
@@ -187,11 +196,12 @@ def list_tasks(
     limit: int = 50,
 ) -> dict[str, Any]:
     """List tasks with progress counts."""
-    init_db(cfg)
+    if not cfg.db_path.is_file():
+        return {"count": 0, "tasks": []}
     if status is not None and status not in TASK_STATUSES:
         raise ValueError(f"status must be one of {sorted(TASK_STATUSES)}.")
 
-    with connect_db(cfg.db_path) as conn:
+    with connect_db_readonly(cfg.db_path) as conn:
         if status:
             rows = conn.execute(
                 "SELECT * FROM tasks WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
@@ -224,8 +234,9 @@ def list_tasks(
 
 def get_task(cfg: WorkspaceConfig, task_id: str) -> dict[str, Any]:
     """Retrieve a task along with its steps, recent runs, and archived artifacts."""
-    init_db(cfg)
-    with connect_db(cfg.db_path) as conn:
+    if not cfg.db_path.is_file():
+        raise KeyError(f"Task not found: '{task_id}'.")
+    with connect_db_readonly(cfg.db_path) as conn:
         task_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not task_row:
             raise KeyError(f"Task not found: '{task_id}'.")
@@ -268,6 +279,7 @@ def update_step(
     note: str = "",
 ) -> dict[str, Any]:
     """Update a checklist step's status and auto-sync the parent task status."""
+    assert_mutating_profile_allowed(cfg, "task_update_step")
     if status not in STEP_STATUSES:
         raise ValueError(f"step status must be one of {sorted(STEP_STATUSES)}.")
 
@@ -311,6 +323,7 @@ def update_task_status(
     summary: str | None = None,
 ) -> dict[str, Any]:
     """Explicitly update a task's status and optional summary."""
+    assert_mutating_profile_allowed(cfg, "task_update_status")
     if status not in TASK_STATUSES:
         raise ValueError(f"status must be one of {sorted(TASK_STATUSES)}.")
 
@@ -342,6 +355,7 @@ def archive_artifact(
     description: str = "",
 ) -> dict[str, Any]:
     """Archive a workspace file into ``workspace/artifacts/<task_id>/`` and record it."""
+    assert_mutating_profile_allowed(cfg, "task_archive_artifact")
     init_db(cfg)
     with connect_db(cfg.db_path) as conn:
         task_row = conn.execute("SELECT id FROM tasks WHERE id = ?", (task_id,)).fetchone()

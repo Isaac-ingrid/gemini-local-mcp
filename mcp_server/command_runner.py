@@ -13,8 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config import WorkspaceConfig
-from task_board import connect_db, init_db, utc_now_iso
+from config import WorkspaceConfig, assert_mutating_profile_allowed
+from task_board import connect_db, connect_db_readonly, init_db, utc_now_iso
+from win_job import WindowsJobObject, spawn_process_in_job
 from workspace_fs import decode_bytes, resolve_workspace_path, to_relative_posix
 
 SUPPORTED_SHELLS = frozenset({"powershell", "python", "cmd"})
@@ -80,143 +81,12 @@ BLOCKED_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # P1-1: sensitive data/ file references
     (
         re.compile(
-            r"\b(?:owner_credentials\.json|cf_tunnel_token\.txt|oauth\.db|allowed_roots\.json|active_dir\.json|skill_sources\.json)\b",
+            r"\b(?:owner_credentials\.json|cf_tunnel_token\.txt|oauth\.db|allowed_roots\.json|active_dir\.json|skill_sources\.json|runtime\.json|swarm_config\.json|patch_plans)\b",
             re.IGNORECASE,
         ),
         "access to protected workspace data/ files is blocked",
     ),
 )
-
-_JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
-_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-_PROCESS_SET_QUOTA = 0x0100
-_PROCESS_TERMINATE = 0x0001
-
-
-class _IO_COUNTERS(ctypes.Structure):
-    _fields_ = [
-        ("ReadOperationCount", ctypes.c_uint64),
-        ("WriteOperationCount", ctypes.c_uint64),
-        ("OtherOperationCount", ctypes.c_uint64),
-        ("ReadTransferCount", ctypes.c_uint64),
-        ("WriteTransferCount", ctypes.c_uint64),
-        ("OtherTransferCount", ctypes.c_uint64),
-    ]
-
-
-class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("PerProcessUserTimeLimit", ctypes.c_int64),
-        ("PerJobUserTimeLimit", ctypes.c_int64),
-        ("LimitFlags", wintypes.DWORD),
-        ("MinimumWorkingSetSize", ctypes.c_size_t),
-        ("MaximumWorkingSetSize", ctypes.c_size_t),
-        ("ActiveProcessLimit", wintypes.DWORD),
-        ("Affinity", ctypes.c_size_t),
-        ("PriorityClass", wintypes.DWORD),
-        ("SchedulingClass", wintypes.DWORD),
-    ]
-
-
-class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
-        ("IoInfo", _IO_COUNTERS),
-        ("ProcessMemoryLimit", ctypes.c_size_t),
-        ("JobMemoryLimit", ctypes.c_size_t),
-        ("PeakProcessMemoryUsed", ctypes.c_size_t),
-        ("PeakJobMemoryUsed", ctypes.c_size_t),
-    ]
-
-
-class WindowsJobObject:
-    """Pure-ctypes Win32 Job Object configured with KILL_ON_JOB_CLOSE."""
-
-    def __init__(self) -> None:
-        self._handle: int | None = None
-        if os.name != "nt":
-            return
-        try:
-            k32 = ctypes.windll.kernel32
-            k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-            k32.CreateJobObjectW.restype = wintypes.HANDLE
-            k32.SetInformationJobObject.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.LPVOID,
-                wintypes.DWORD,
-            ]
-            k32.SetInformationJobObject.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            k32.CloseHandle.restype = wintypes.BOOL
-
-            handle = k32.CreateJobObjectW(None, None)
-            if not handle:
-                return
-            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            ok = k32.SetInformationJobObject(
-                handle,
-                _JOB_OBJECT_EXTENDED_LIMIT_INFO,
-                ctypes.byref(info),
-                ctypes.sizeof(info),
-            )
-            if not ok:
-                k32.CloseHandle(handle)
-                return
-            self._handle = int(handle)
-        except Exception:
-            self._handle = None
-
-    @property
-    def active(self) -> bool:
-        return self._handle is not None
-
-    def assign_pid(self, pid: int) -> bool:
-        if os.name != "nt" or not self._handle or pid <= 0:
-            return False
-        try:
-            k32 = ctypes.windll.kernel32
-            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-            k32.AssignProcessToJobObject.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            k32.CloseHandle.restype = wintypes.BOOL
-
-            hproc = k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
-            if not hproc:
-                return False
-            try:
-                return bool(k32.AssignProcessToJobObject(self._handle, hproc))
-            finally:
-                k32.CloseHandle(hproc)
-        except Exception:
-            return False
-
-    def terminate(self, exit_code: int = 1) -> bool:
-        if os.name != "nt" or not self._handle:
-            return False
-        try:
-            k32 = ctypes.windll.kernel32
-            k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-            k32.TerminateJobObject.restype = wintypes.BOOL
-            return bool(k32.TerminateJobObject(self._handle, exit_code))
-        except Exception:
-            return False
-
-    def close(self) -> None:
-        if os.name != "nt" or not self._handle:
-            return
-        handle = self._handle
-        self._handle = None
-        try:
-            k32 = ctypes.windll.kernel32
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            k32.CloseHandle.restype = wintypes.BOOL
-            k32.CloseHandle(handle)
-        except Exception:
-            pass
 
 
 def build_safe_subprocess_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -345,6 +215,7 @@ def start_or_run(
     seconds; if it finishes in time, the completed result is returned inline,
     otherwise it detaches cleanly as a running background task with ``run_id``.
     """
+    assert_mutating_profile_allowed(cfg, "run_command_task")
     validate_command(command, shell)
     init_db(cfg)
 
@@ -466,15 +337,15 @@ def start_or_run(
     job = WindowsJobObject()
     try:
         with log_path.open("w", encoding="utf-8", errors="replace") as log_fh:
-            proc = subprocess.Popen(
+            proc = spawn_process_in_job(
                 argv,
+                job=job,
                 cwd=str(resolved_cwd),
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
                 creationflags=creation_flags,
                 env=safe_env,
             )
-            job.assign_pid(proc.pid)
             try:
                 exit_code = proc.wait(timeout=effective_timeout)
                 status = "completed" if exit_code == 0 else "failed"
@@ -486,6 +357,13 @@ def start_or_run(
                 except subprocess.TimeoutExpired:
                     pass
                 log_fh.write(f"\n[gemini-task-workspace] Run timed out after {effective_timeout}s.\n")
+    except Exception:
+        with connect_db(cfg.db_path) as conn:
+            conn.execute(
+                "UPDATE runs SET status = 'failed', finished_at = ? WHERE id = ?",
+                (utc_now_iso(), run_id),
+            )
+        raise
     finally:
         job.close()
 
@@ -517,8 +395,9 @@ def get_run_status(
     tail_lines: int = 80,
 ) -> dict[str, Any]:
     """Query status and trailing log output for a foreground or background run."""
-    init_db(cfg)
-    with connect_db(cfg.db_path) as conn:
+    if not cfg.db_path.is_file():
+        raise KeyError(f"Run not found: '{run_id}'.")
+    with connect_db_readonly(cfg.db_path) as conn:
         row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         if not row:
             raise KeyError(f"Run not found: '{run_id}'.")
@@ -531,10 +410,6 @@ def get_run_status(
             else:
                 data["status"] = "failed"
                 data["finished_at"] = utc_now_iso()
-                conn.execute(
-                    "UPDATE runs SET status = ?, finished_at = ? WHERE id = ? AND status = 'running'",
-                    ("failed", data["finished_at"], run_id),
-                )
 
     log_path = resolve_workspace_path(
         cfg, data["log_path"], must_exist=False, base_root=cfg.workspace_root
@@ -559,6 +434,7 @@ def run_hidden_cli(argv: list[str], *, timeout: int | None = None) -> tuple[int,
 
 def cancel_run(cfg: WorkspaceConfig, run_id: str) -> dict[str, Any]:
     """Terminate a running background task process tree on Windows."""
+    assert_mutating_profile_allowed(cfg, "run_cancel")
     init_db(cfg)
     with connect_db(cfg.db_path) as conn:
         row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
