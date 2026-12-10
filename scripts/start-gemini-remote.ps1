@@ -1,3 +1,6 @@
+# RuntimeConfig selects launcher settings (tunnel/port/data_dir), NOT server policy.
+# exec_profile/remote_slim_tools belong in <effective DataDir>\runtime.json or the
+# GEMINI_TASK_EXEC_PROFILE / GEMINI_TASK_REMOTE_SLIM_TOOLS environment variables.
 param(
     [string]$PublicUrl = "",
     [int]$Port = 0,
