@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import json
 import sys
 from pathlib import Path
@@ -14,19 +13,26 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+import code_intel
 import command_runner
 import git_tools
+import patch_plan
 import scheduler
 import skills_loader
 import spec_handoff as spec_handoff_mod
 import task_board
 import workspace_brief as workspace_brief_mod
 import workspace_fs
-from config import WorkspaceConfig, ensure_layout, load_config
+from tool_registry import make_tool_registrar
+from config import (
+    WorkspaceConfig,
+    ensure_layout,
+    get_effective_exec_profile,
+    load_config,
+)
 
 SERVER_VERSION = "0.3.0"
 
@@ -43,13 +49,13 @@ SERVER_INSTRUCTIONS = (
     "Recommended workflow & tool-budget discipline（推荐工作流与省调用策略）：\n"
     "1. Start with workspace_brief(path) to inspect allowed_roots, active_dir, Git branch/dirty status/recent commits, top-level tree, and key docs in ONE call (instead of calling workspace_roots + workspace_list + git_read separately); "
     "call workspace_set_dir to switch active_dir when needed (or pass an absolute path inside an allowlisted root directly).\n"
-    "2. Batch file reads whenever inspecting 2+ files: prefer workspace_read_batch (up to 10 files, <= 120-200 lines per slice) and git_read (read-only) for status/diff/log/branches to conserve per-turn tool-call budget and keep context light.\n"
+    "2. Prefer workspace_code_pack for scoped case-insensitive literal search (40 matches), outlines, raw sha256, and one-file slices (200 lines; page at slice.end_line+1). Retain project_path for patch handoff. Use published workspace_read_batch (10 files), workspace_search (up to 500 matches), workspace_read (2000 lines), workspace_list and git_read as needed; remote slim hides search/read_batch.\n"
     "3. Batch file edits whenever modifying or creating 2+ files (or applying multiple edits to the same file): "
     "prefer workspace_patch_batch (up to 12 SHA-256 optimistic-locked edits in one call; repeated edits to the same file can reuse its initial sha256) "
     "and workspace_write_batch (up to 12 new/rewritten files in one call, validated upfront) instead of calling workspace_write / workspace_patch one by one. "
     "For single-file edits, prefer workspace_patch over workspace_write; use workspace_delete in two steps (mode='preview' then mode='trash' with confirmation_token) to move a single file to the Windows Recycle Bin.\n"
     "4. Chain related verification or build commands into a single run_command_task call instead of issuing multiple small commands. "
-    "Only use task_create / task_update_step / task_archive_artifact when the user explicitly asks to track a multi-session task—skip micro step updates during routine single-turn work.\n"
+    "Only use task_create / task_update_step / task_archive_artifact when the user explicitly asks to track a multi-session task—skip micro step updates during routine single-turn work. In read_only profile or a strictly read-only request, skip ALL writes/commands/schedules/task persistence; use only published tools and track progress in chat.\n"
     "5. For specialized workflows (code review, debugging, TDD implementation, technical docs, prose humanizing, diagramming, Git workflow, README polish), "
     "call skill_list to discover local skills and skill_load(name) to load the full SKILL.md along with absolute paths to references/, assets/ templates, and scripts/; "
     "read needed templates/references via workspace_read / workspace_read_batch using those absolute paths and run helper scripts via run_command_task while keeping cwd on the target project.\n"
@@ -71,6 +77,9 @@ def register_workspace_capabilities(
     """Register workspace file, Git read, task board, command runner, and optional scheduler tools."""
 
     remote_read_return_bytes = 24 * 1024 if remote_mode else workspace_fs.MAX_READ_RETURN_BYTES
+    remote_code_pack_bytes = (
+        code_intel.REMOTE_MAX_RESPONSE_BYTES if remote_mode else code_intel.STDIO_MAX_RESPONSE_BYTES
+    )
     remote_batch_total_chars = 24_000 if remote_mode else workspace_fs.MAX_BATCH_TOTAL_CHARS
     remote_git_max_chars = 10_000 if remote_mode else 32_000
     remote_skill_max_chars = 24_000 if remote_mode else 48_000
@@ -79,32 +88,8 @@ def register_workspace_capabilities(
     def _ok(data: dict[str, Any]) -> dict[str, Any]:
         return data
 
-    _CLIENT_ERROR_TYPES = (
-        ValueError,
-        FileNotFoundError,
-        PermissionError,
-        IsADirectoryError,
-        NotADirectoryError,
-        FileExistsError,
-        KeyError,
-    )
-
-    def _tool(*tool_args: Any, **tool_kwargs: Any):
-        outer = mcp.tool(*tool_args, **tool_kwargs)
-
-        def _decorator(fn: Any) -> Any:
-            @functools.wraps(fn)
-            def _wrapped(*fn_args: Any, **fn_kwargs: Any) -> Any:
-                try:
-                    return fn(*fn_args, **fn_kwargs)
-                except ToolError:
-                    raise
-                except _CLIENT_ERROR_TYPES as exc:
-                    raise ToolError(str(exc)) from exc
-
-            return outer(_wrapped)
-
-        return _decorator
+    startup_read_only = get_effective_exec_profile(cfg) == "read_only"
+    _tool = make_tool_registrar(mcp, cfg, remote_mode=remote_mode)
 
     @_tool(
         name="workspace_roots",
@@ -146,6 +131,43 @@ def register_workspace_capabilities(
                 max_entries=max_entries,
                 include_key_files=include_key_files,
                 max_key_file_lines=max_key_file_lines,
+            )
+        )
+
+    @_tool(
+        name="workspace_code_pack",
+        title="Inspect Code Outlines, Slices & Literal Matches",
+        annotations=ToolAnnotations(
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+    )
+    def workspace_code_pack(
+        project_path: str = ".",
+        rel_paths: list[str] = Field(default_factory=list, description="Up to 8 project-relative files; with query, search ONLY these files. Slices require exactly one file."),
+        query: str = "",
+        start_line: int = Field(default=0, description="1-based slice start; requires line_count >0 and exactly one rel_path. Next page: slice.end_line + 1."),
+        line_count: int = Field(default=0, description="0 for metadata/outlines only; 1-200 for one file's numbered content slice. Use workspace_read for up to 2000 lines."),
+        include_outline: bool = True,
+        case_sensitive: bool = False,
+        glob: str = Field(default="", description="Optional fnmatch on filename or project-relative path, e.g. *.py or src/*.ts; follows case_sensitive (default false)."),
+    ) -> dict[str, Any]:
+        """Inspect Python AST/TS clues, numbered slices and raw sha256. Literal query is case-insensitive by default; rel_paths restrict query scope. Max 40 matches (workspace_search allows 500 when published). Truncation includes next_action. Use workspace_list for directories; metadata-only batches allow 8 files, slices one file/200 lines."""
+        return _ok(
+            code_intel.build_code_pack(
+                cfg,
+                project_path=project_path,
+                rel_paths=rel_paths,
+                query=query,
+                case_sensitive=case_sensitive,
+                glob=glob,
+                start_line=start_line,
+                line_count=line_count,
+                include_outline=include_outline,
+                max_response_bytes=remote_code_pack_bytes,
             )
         )
 
@@ -297,8 +319,10 @@ def register_workspace_capabilities(
         old_text: str,
         new_text: str,
         start_line: int = 0,
+        check_syntax: bool = True,
+        project_path: str = "",
     ) -> dict[str, Any]:
-        """Apply a surgical, SHA-256 optimistic-locked, unique-match text replacement atomically and return the new sha256 and unified diff."""
+        """Atomically replace a unique text block; return old_sha256/new_sha256 and diff. Reuse code_pack rel_path as path and sha256 as expected_sha256 with the SAME project_path. Empty project_path preserves active_dir resolution; otherwise path must be project-relative. check_syntax validates Python/JSON."""
         return _ok(
             workspace_fs.patch_text(
                 cfg,
@@ -307,8 +331,51 @@ def register_workspace_capabilities(
                 old_text=old_text,
                 new_text=new_text,
                 start_line=start_line,
+                check_syntax=check_syntax,
+                project_path=project_path,
             )
         )
+
+    @_tool(
+        name="workspace_patch_preview",
+        title="Preview 1-8 Files; Commit Only Single-File Plans",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+        input_schema_override=patch_plan.PATCH_PREVIEW_INPUT_SCHEMA,
+    )
+    def workspace_patch_preview(
+        edits: list[dict[str, Any]],
+        project_path: str = ".",
+    ) -> dict[str, Any]:
+        """Preview syntax/diffs for 1-8 files; Phase 3a commits ONLY single-file previews. For multiple files, preview/commit each separately or hand-write a spec for local execution. Always checks .py/.json syntax. Each edit accepts exactly path, expected_sha256, old_text, new_text; no start_line/check_syntax. Persists a 300s preview_id."""
+        return _ok(
+            patch_plan.preview_patch_plan(
+                cfg,
+                edits=edits,
+                project_path=project_path,
+            )
+        )
+
+    @_tool(
+        name="workspace_patch_commit",
+        title="Commit Validated Patch Preview",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+        structured_output=False,
+        input_schema_override=patch_plan.PATCH_COMMIT_INPUT_SCHEMA,
+    )
+    def workspace_patch_commit(preview_id: str) -> dict[str, Any]:
+        """Commit a validated single-file preview_id produced by workspace_patch_preview after re-verifying file identity and baseline SHA-256."""
+        return _ok(patch_plan.commit_patch_plan(cfg, preview_id=preview_id))
 
     @_tool(
         name="workspace_patch_batch",
@@ -328,16 +395,19 @@ def register_workspace_capabilities(
                 "List of 1-12 patch objects. Each object requires 'path' (str), 'expected_sha256' (str), "
                 "'old_text' (str), and 'new_text' (str), with optional 'start_line' (int >= 0). "
                 "Multiple patches on the same file in one batch may reuse its initial sha256."
+                " Optional per-item check_syntax=false permits intermediate Python/JSON states; enable it on the final edit."
             ),
         ),
         stop_on_error: bool = False,
+        check_syntax: bool = True,
     ) -> dict[str, Any]:
-        """Apply up to 12 SHA-256 optimistic-locked patches in one call, chaining same-file hashes automatically."""
+        """Apply up to 12 patches sequentially (partial success possible), chaining same-file hashes. Per-item check_syntax=false skips intermediate Python/JSON checks; enable the final edit. Unlike batch, preview always checks syntax and accepts only its four required edit fields."""
         return _ok(
             workspace_fs.patch_text_batch(
                 cfg,
                 patches=patches,
                 stop_on_error=stop_on_error,
+                check_syntax=check_syntax,
             )
         )
 
@@ -725,7 +795,7 @@ def register_workspace_capabilities(
         """Terminate a running background command process tree and mark it cancelled."""
         return _ok(command_runner.cancel_run(cfg, run_id))
 
-    if include_scheduler_and_notify:
+    if include_scheduler_and_notify and not startup_read_only:
         @_tool(
             name="schedule_create",
             title="Create Scheduled Task",
@@ -842,8 +912,12 @@ def register_workspace_capabilities(
         mime_type="application/json",
     )
     def resource_overview() -> str:
+        eff_profile = get_effective_exec_profile(cfg)
         tasks_summary = task_board.list_tasks(cfg, limit=20)
-        schedules_summary = scheduler.list_scheduled_tasks(cfg)
+        if include_scheduler_and_notify and eff_profile != "read_only":
+            schedules_summary = scheduler.list_scheduled_tasks(cfg)
+        else:
+            schedules_summary = {"count": 0, "disabled": True, "schedules": []}
         roots_info = workspace_fs.list_allowed_roots_info(cfg)
         overview = {
             "workspace_root": str(cfg.workspace_root),
@@ -851,6 +925,7 @@ def register_workspace_capabilities(
             "active_context": roots_info["active_context"],
             "allowed_roots": roots_info["roots"],
             "exec_mode": cfg.exec_mode,
+            "exec_profile": eff_profile,
             "tasks": tasks_summary,
             "schedules": schedules_summary,
         }
@@ -862,11 +937,18 @@ def register_workspace_capabilities(
         description="Structured prompt template to execute a multi-step goal inside Gemini Task Workspace.",
     )
     def start_task_mode(goal: str) -> str:
+        if startup_read_only or get_effective_exec_profile(cfg) == "read_only":
+            return (
+                f"请以 read_only 任务模式完成目标：{goal}\n"
+                "仅使用已发布的 workspace_code_pack / workspace_read / workspace_list / git_read 等只读工具；"
+                "在对话中记录进度，不调用 task_create、写工具、命令、调度或产物归档。"
+                "code_pack 截断时按 next_action 收窄范围，单文件切片按 slice.end_line + 1 翻页。"
+            )
         return (
             "请在 Gemini Task Workspace 中以「任务模式」完成以下目标：\n"
             f"{goal}\n\n"
             "执行要求：\n"
-            "1. 先调用 `task_create` 创建任务并拆解清晰步骤；\n"
+            "1. 若目标要求严格只读，只用已发布的只读工具并在对话中记录进度，跳过以下写操作；否则先调用 `task_create` 创建任务并拆解清晰步骤；\n"
             "2. 每完成一步及时调用 `task_update_step` 更新进度；\n"
             "3. 文件操作仅使用 `workspace_*` 与 `git_read` 工具限制在工作区沙箱内，优先用 `workspace_patch` 精准修改；耗时命令用 `run_command_task(background=true)` 配合 `run_status` 跟踪；\n"
             "4. 最终交付物用 `task_archive_artifact` 归档。"
